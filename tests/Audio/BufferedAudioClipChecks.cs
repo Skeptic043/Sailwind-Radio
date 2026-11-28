@@ -54,5 +54,45 @@ static partial class AudioChecks
                 "The final short block clears its unused frames instead of replaying old samples");
         }
         Check(clip.Destroyed, "Disposing the shared buffer releases the Unity clip");
+
+        // Batched uploads and batched clears preserve stereo samples across wrap boundaries in fewer SetData calls.
+        using (var batched = new BufferedAudioClip("Batched PCM fixture", 48000, 2, 10240, 512))
+        {
+            batched.Reset(0);
+            BufferedAudioClip.ReadFrames ramp = (first, data, frames) =>
+            {
+                for (int i = 0; i < frames; i++)
+                {
+                    data[2 * i] = (first + i) / 10000f;
+                    data[2 * i + 1] = -(first + i) / 10000f;
+                }
+                return true;
+            };
+            int callsBefore = batched.Clip.SetDataCalls;
+            int uploaded = batched.TryAppendBatch(0, 4500, ramp);
+            Check(uploaded == 4096 && batched.WrittenThrough == 4096 && batched.Clip.SetDataCalls == callsBefore + 1,
+                "TryAppendBatch uploads the largest preallocated multiple in one SetData call");
+
+            // Advance near the end of the 10240-frame clip and verify a batched upload wraps cleanly.
+            Check(batched.TryAppendBatch(0, 4096, ramp) == 4096 && batched.WrittenThrough == 8192,
+                "Second batched upload reaches 8192 frames");
+            int wrapUploaded = batched.TryAppendBatch(6144, 4096, ramp);
+            Check(wrapUploaded == 4096 && batched.WrittenThrough == 12288 && batched.FirstFrame == 2048,
+                "Batched upload wraps cleanly across the clip boundary when retainFrom permits");
+            var verify = new float[batched.CapacityFrames * 2];
+            Check(batched.Clip.GetData(verify, 0), "Wrapped batched clip data is readable");
+            int wrappedEndOffset = batched.ClipFrame(12287) * 2;
+            Check(Math.Abs(verify[wrappedEndOffset] - 1.2287f) < 1e-4f &&
+                Math.Abs(verify[wrappedEndOffset + 1] + 1.2287f) < 1e-4f,
+                "Wrapped batched upload preserves exact stereo samples");
+
+            int clearCallsBefore = batched.Clip.SetDataCalls;
+            int cleared = batched.ClearSpan(2048, 4608);
+            Check(cleared == 4608 && batched.Clip.SetDataCalls == clearCallsBefore + 2,
+                "ClearSpan clears 4096 + 512 frames in 2 SetData calls instead of 9");
+            Check(batched.Clip.GetData(verify, 0) && verify[batched.ClipFrame(2048) * 2] == 0f &&
+                verify[batched.ClipFrame(6655) * 2] == 0f,
+                "ClearSpan zeroes the requested frame range");
+        }
     }
 }

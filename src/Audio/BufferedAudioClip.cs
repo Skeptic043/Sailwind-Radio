@@ -8,13 +8,17 @@ namespace SailwindRadio.Audio
     {
         internal delegate bool ReadFrames(long firstFrame, float[] destination, int frames);
 
+        private const int MaxBatchFramesLimit = 4096;
         private readonly int channels;
-        private readonly float[] upload, silence;
+        private readonly float[] upload, silence, clearChunk;
+        private readonly float[][] uploadBatches;
+        private readonly int[] uploadBatchFrames;
         private long origin;
         private bool finished;
 
         internal AudioClip Clip { get; private set; }
         internal int BlockFrames { get; }
+        internal int ClearChunkFrames { get; }
         internal int CapacityFrames { get; }
         internal long FirstFrame { get; private set; }
         internal long WrittenThrough { get; private set; }
@@ -30,6 +34,25 @@ namespace SailwindRadio.Audio
             CapacityFrames = checked(((capacityFrames - 1) / blockFrames + 1) * blockFrames);
             upload = new float[checked(blockFrames * channels)];
             silence = new float[upload.Length];
+
+            // Preallocate power-of-two multiples of BlockFrames up to MaxBatchFramesLimit so callers can
+            // batch multiple ready blocks into one AudioClip.SetData call with zero per-frame allocations.
+            int batchLimit = Math.Min(CapacityFrames, Math.Max(blockFrames, MaxBatchFramesLimit));
+            int batchCount = 1;
+            for (int size = blockFrames * 2; size <= batchLimit; size *= 2) batchCount++;
+            uploadBatches = new float[batchCount][];
+            uploadBatchFrames = new int[batchCount];
+            uploadBatches[0] = upload;
+            uploadBatchFrames[0] = blockFrames;
+            for (int i = 1; i < batchCount; i++)
+            {
+                int size = uploadBatchFrames[i - 1] * 2;
+                uploadBatchFrames[i] = size;
+                uploadBatches[i] = new float[checked(size * channels)];
+            }
+            ClearChunkFrames = (batchLimit / blockFrames) * blockFrames;
+            clearChunk = ClearChunkFrames == blockFrames ? silence : new float[checked(ClearChunkFrames * channels)];
+
             Clip = AudioClip.Create(name, CapacityFrames, channels, sampleRate, false);
             if (Clip == null) throw new InvalidOperationException("Unity could not create a buffered audio clip");
         }
@@ -59,11 +82,33 @@ namespace SailwindRadio.Audio
             return Clip.SetData(silence, ClipFrame(frame));
         }
 
-        internal void ClearAll()
+        // Clears a block-aligned span using the large preallocated silence chunk first, then single blocks.
+        internal int ClearSpan(long fromFrame, int frames)
         {
             if (Clip == null) throw new ObjectDisposedException(nameof(BufferedAudioClip));
-            for (int offset = 0; offset < CapacityFrames; offset += BlockFrames)
-                Clip.SetData(silence, offset);
+            int remaining = (Math.Max(0, frames) / BlockFrames) * BlockFrames;
+            int cleared = 0;
+            long at = fromFrame;
+            while (remaining >= ClearChunkFrames)
+            {
+                if (!Clip.SetData(clearChunk, ClipFrame(at))) break;
+                at += ClearChunkFrames;
+                cleared += ClearChunkFrames;
+                remaining -= ClearChunkFrames;
+            }
+            while (remaining >= BlockFrames)
+            {
+                if (!Clip.SetData(silence, ClipFrame(at))) break;
+                at += BlockFrames;
+                cleared += BlockFrames;
+                remaining -= BlockFrames;
+            }
+            return cleared;
+        }
+
+        internal void ClearAll()
+        {
+            ClearSpan(origin, CapacityFrames);
         }
 
         internal int ClipFrame(long frame)
@@ -92,6 +137,33 @@ namespace SailwindRadio.Audio
             WrittenThrough += frames;
             finished = frames < BlockFrames;
             return true;
+        }
+
+        // Uploads the largest preallocated block multiple (up to 4096 frames) that fits within availableFrames
+        // and retainFromFrame in a single Clip.SetData call. Returns the number of frames uploaded, or 0.
+        internal int TryAppendBatch(long retainFromFrame, int availableFrames, ReadFrames read)
+        {
+            if (Clip == null) throw new ObjectDisposedException(nameof(BufferedAudioClip));
+            if (finished) throw new InvalidOperationException("The final audio block is already uploaded");
+            if (availableFrames < BlockFrames) return 0;
+
+            long retainFloor = Math.Max(FirstFrame, retainFromFrame);
+            long maxByRetain = retainFloor + CapacityFrames - WrittenThrough;
+            long limit = Math.Min(availableFrames, maxByRetain);
+            if (limit < BlockFrames) return 0;
+
+            int index = uploadBatchFrames.Length - 1;
+            while (index > 0 && uploadBatchFrames[index] > limit) index--;
+            int frames = uploadBatchFrames[index];
+            float[] buffer = uploadBatches[index];
+            if (!read(WrittenThrough, buffer, frames)) return 0;
+
+            if (!Clip.SetData(buffer, ClipFrame(WrittenThrough)))
+                throw new InvalidOperationException("Unity could not upload buffered audio");
+
+            FirstFrame = Math.Max(FirstFrame, checked(WrittenThrough + frames) - CapacityFrames);
+            WrittenThrough += frames;
+            return frames;
         }
 
         // Re-uploads one already-published block in place, for live volume slider updates ahead of the playhead.

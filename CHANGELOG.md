@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.6
+
+### Fixed
+- Fixed external app audio stuttering during frame-rate drops and garbage-collection pauses when `AppBufferSeconds` is low or zero
+
+### Changed
+- Reduced main-thread frame time and background process-snapshot allocations during external app playback
+
 ## 1.6.4
 
 ### Fixed

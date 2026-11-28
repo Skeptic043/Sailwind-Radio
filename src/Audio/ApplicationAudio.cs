@@ -9,7 +9,7 @@ namespace SailwindRadio.Audio
     // playback side reads the ring without blocking capture.
     internal sealed class ApplicationAudio
     {
-        private const int PollMilliseconds = 5, PacketMilliseconds = 20, HoldMilliseconds = 1000, JoinMilliseconds = 1000, PauseMilliseconds = 250;
+        private const int PollMilliseconds = 5, PacketMilliseconds = 20, HoldMilliseconds = 1000, SteadyHoldMilliseconds = 2500, JoinMilliseconds = 1000, PauseMilliseconds = 250;
         private const int PacketsPerPass = 32;
         internal readonly AudioApplication Application;
         internal readonly ApplicationRing Ring;
@@ -61,7 +61,6 @@ namespace SailwindRadio.Audio
                             if (holdNow || clock.ElapsedMilliseconds >= nextHold)
                             {
                                 holdNow = false;
-                                nextHold = clock.ElapsedMilliseconds + HoldMilliseconds;
                                 var tree = new ProcessTree();
                                 // Started, or the application closed or restarted with a new process.
                                 if (root == 0 || !tree.Contains(root))
@@ -95,6 +94,7 @@ namespace SailwindRadio.Audio
                                     }
                                     HeldVolumes.Hold(this, id => id != self && tree.Within(id, top));
                                 }
+                                nextHold = clock.ElapsedMilliseconds + (found && capture != null ? SteadyHoldMilliseconds : HoldMilliseconds);
                             }
                             if (capture != null)
                             {

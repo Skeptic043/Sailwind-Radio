@@ -120,10 +120,12 @@ namespace UnityEngine
             PcmSetPosition(position);
             PreRead(position);
         }
+        public int SetDataCalls;
         public bool SetData(float[] data, int offsetSamples)
         {
             if (Streaming || offsetSamples < 0 || offsetSamples >= samples || data.Length > samples * channels)
                 return false;
+            SetDataCalls++;
             if (pcm == null) pcm = new float[samples * channels];
             int offset = offsetSamples * channels;
             int first = Math.Min(data.Length, pcm.Length - offset);

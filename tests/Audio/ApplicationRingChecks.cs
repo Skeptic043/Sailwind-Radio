@@ -51,6 +51,7 @@ static partial class AudioChecks
         CheckBufferedApplicationHistory(rate, held);
         CheckBufferedApplicationPlayback(rate, held);
         CheckBufferedApplicationRecovery(rate, held);
+        CheckBufferedApplicationAdaptiveCushion(rate, held);
         CheckApplicationPauseSync();
         CheckBufferedWooferAndLiveBoost(rate, held);
     }
@@ -157,6 +158,77 @@ static partial class AudioChecks
                 player.UpdateBufferedApplication(ring, 0f);
                 Check(radio.UnPauses == unpausesBeforeReturn + 1 && player.DriftRepairs == repairsBeforeReturn + 1,
                     "Returning from volume 0 with an already-aligned cursor does not seek unnecessarily");
+            }
+        }
+        finally
+        {
+            AudioSettings.dspTime = previousTime;
+        }
+    }
+
+    static void CheckBufferedApplicationAdaptiveCushion(int rate, float held)
+    {
+        double previousTime = AudioSettings.dspTime;
+        AudioSettings.dspTime = 115;
+        try
+        {
+            var ring = new ApplicationRing(rate);
+            using (var player = new RadioPlayback(new MonoBehaviour(), new RadioState { Powered = true, Volume = 1f }, _ => { }))
+            {
+                var radio = AudioSource.Last;
+                player.SetAcoustics(new Vector3(0, 0, 0), true, 0f);
+                // Start at zero delay with a realistic ~70 ms capture lead.
+                ring.Write(Stereo((int)(rate * .07), held, -held), (int)(rate * .07));
+                player.UpdateBufferedApplication(ring, 0f);
+                Check(radio.isPlaying && player.AppAdaptiveCushion == 0,
+                    "Adaptive cushion starts at zero during healthy frame rates");
+
+                // A 160 ms main-thread stall while the capture worker keeps feeding the ring overtakes WrittenThrough,
+                // recovers on the very same tick from ring history, and steps up the adaptive cushion.
+                AudioSettings.dspTime += .16;
+                ring.Write(Stereo((int)(rate * .16), held, -held), (int)(rate * .16));
+                player.UpdateBufferedApplication(ring, 0f);
+                Check(radio.isPlaying && radio.Schedules == 0 && player.AppAdaptiveCushion >= .15,
+                    "Frame-stall underrun recovers immediately from ring history and steps up the adaptive cushion");
+
+                // Sustained single-digit FPS (~6.7 fps, 150 ms/frame) stays continuous with zero repeat underruns.
+                int unpausesAfterStall = radio.UnPauses;
+                for (int slowFrame = 0; slowFrame < 6; slowFrame++)
+                {
+                    AudioSettings.dspTime += .15;
+                    ring.Write(Stereo((int)(rate * .15), held, -held), (int)(rate * .15));
+                    player.UpdateBufferedApplication(ring, 0f);
+                    Check(radio.isPlaying, "Sustained single-digit FPS frame stays playing under the adaptive cushion");
+                }
+                Check(radio.UnPauses == unpausesAfterStall,
+                    "Sustained single-digit FPS produces no repeat underruns once the adaptive cushion widens");
+
+                // Pausing resets the adaptive cushion back to zero so normal latency returns after a pause.
+                player.StopBufferedApplication();
+                Check(player.AppAdaptiveCushion == 0, "Pausing resets the adaptive cushion back to zero");
+
+                // Steady ~38 fps playback batches uploads and ClearBehind into ~1 to 2 SetData calls per frame.
+                player.UpdateBufferedApplication(ring, 0f);
+                ring.Write(Stereo((int)(rate * .10), held, -held), (int)(rate * .10));
+                player.UpdateBufferedApplication(ring, 0f);
+                Check(radio.isPlaying, "Playback restarts cleanly for steady SetData batching check");
+                int callsBeforeSteady = radio.clip.SetDataCalls;
+                const int steadyFrames = 40;
+                const int perFrameAudio = 1248; // ~26 ms at 48 kHz (~38.5 fps)
+                for (int frame = 0; frame < steadyFrames; frame++)
+                {
+                    AudioSettings.dspTime += perFrameAudio / (double)rate;
+                    ring.Write(Stereo(perFrameAudio, held, -held), perFrameAudio);
+                    player.UpdateBufferedApplication(ring, 0f);
+                }
+                int steadySetDataCalls = radio.clip.SetDataCalls - callsBeforeSteady;
+                Check(radio.isPlaying && steadySetDataCalls <= steadyFrames * 2,
+                    "Steady ~38 fps playback averages at most 2 SetData calls per frame (" + steadySetDataCalls + " in " + steadyFrames + " frames)");
+
+                // ProcessTree snapshot reads process parent links without managed ExeFile string marshaling.
+                var tree = new ProcessTree();
+                int selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                Check(tree.Contains(selfPid), "ProcessTree snapshot includes the running process");
             }
         }
         finally

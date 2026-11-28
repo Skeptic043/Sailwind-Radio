@@ -12,18 +12,28 @@ namespace SailwindRadio.Audio
         private readonly Dictionary<int, int> parents = new Dictionary<int, int>();
         private readonly Dictionary<int, string> programs = new Dictionary<int, string>();
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct ProcessEntry
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ProcessEntryHeader
         {
             internal int Size, Usage, ProcessId;
             internal IntPtr HeapId;
             internal int ModuleId, Threads, ParentProcessId, BasePriority, Flags;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] internal string ExeFile;
+        }
+
+        private static readonly int ProcessIdOffset = Marshal.OffsetOf(typeof(ProcessEntryHeader), nameof(ProcessEntryHeader.ProcessId)).ToInt32();
+        private static readonly int ParentProcessIdOffset = Marshal.OffsetOf(typeof(ProcessEntryHeader), nameof(ProcessEntryHeader.ParentProcessId)).ToInt32();
+        private static readonly int EntrySize = ComputeEntrySize();
+
+        private static int ComputeEntrySize()
+        {
+            int flagsEnd = Marshal.OffsetOf(typeof(ProcessEntryHeader), nameof(ProcessEntryHeader.Flags)).ToInt32() + sizeof(int);
+            int raw = flagsEnd + 260 * sizeof(char);
+            return ((raw + IntPtr.Size - 1) / IntPtr.Size) * IntPtr.Size;
         }
 
         [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateToolhelp32Snapshot(int flags, int processId);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry entry);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr snapshot, IntPtr entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr snapshot, IntPtr entry);
         [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(int access, bool inherit, int processId);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -33,13 +43,18 @@ namespace SailwindRadio.Audio
         {
             IntPtr snapshot = CreateToolhelp32Snapshot(SnapshotProcesses, 0);
             if (snapshot == new IntPtr(-1)) throw new IOException("Unable to list running applications");
+            IntPtr entry = Marshal.AllocHGlobal(EntrySize);
             try
             {
-                var entry = new ProcessEntry { Size = Marshal.SizeOf(typeof(ProcessEntry)) };
-                for (bool more = Process32FirstW(snapshot, ref entry); more; more = Process32NextW(snapshot, ref entry))
-                    parents[entry.ProcessId] = entry.ParentProcessId;
+                Marshal.WriteInt32(entry, 0, EntrySize);
+                for (bool more = Process32FirstW(snapshot, entry); more; more = Process32NextW(snapshot, entry))
+                    parents[Marshal.ReadInt32(entry, ProcessIdOffset)] = Marshal.ReadInt32(entry, ParentProcessIdOffset);
             }
-            finally { CloseHandle(snapshot); }
+            finally
+            {
+                Marshal.FreeHGlobal(entry);
+                CloseHandle(snapshot);
+            }
         }
 
         internal bool Contains(int processId) => parents.ContainsKey(processId);

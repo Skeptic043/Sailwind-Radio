@@ -7,11 +7,15 @@ namespace SailwindRadio.Audio
     {
         internal const float MaximumAppBufferSeconds = 2.5f;
         private const double CaptureMarginSeconds = .06;
+        private const double MaxAdaptiveCushionSeconds = .40;
+        private const double AdaptiveStepSeconds = .08;
+        private const double AdaptiveDecayWaitSeconds = 10.0;
         private const int AppUploadFrames = 512;
         private const int MaxAppUploadsPerTick = 128;
         private const int ClearBehindBlocks = 4;
 
         internal Func<float> AppBufferSeconds { private get; set; }
+        internal double AppAdaptiveCushion => appAdaptiveCushion;
         private BufferedAudioClip appBuffer, appWooferBuffer;
         private ApplicationRing bufferedCapture;
         private BufferedAudioClip.ReadFrames readCapturedFrames, readCapturedWooferFrames;
@@ -22,7 +26,7 @@ namespace SailwindRadio.Audio
         private int appCaptureGeneration;
         private bool appPrimed, appRunning, appRebuildBuffer, appSkipSilence;
         private long appStartFrame, appClearedThrough, appWooferClearedThrough;
-        private double appStartDsp, nextAppHealthCheck;
+        private double appStartDsp, nextAppHealthCheck, lastAppUpdateDsp, appAdaptiveCushion, appAdaptiveShrinkAt;
 
         internal void UpdateBufferedApplication(ApplicationRing ring, float delay)
         {
@@ -51,37 +55,68 @@ namespace SailwindRadio.Audio
 
             if (!ring.TryGetWindow(out var window)) return;
             double now = AudioSettings.dspTime;
+            double frameDelta = lastAppUpdateDsp > 0 && now >= lastAppUpdateDsp ? now - lastAppUpdateDsp : 0;
+            lastAppUpdateDsp = now;
             int rate = ring.SampleRate;
-            // Choose the reserve ahead of playback rounded to full upload blocks so priming never stalls on a partial block.
-            long rawAhead = (long)Math.Ceiling((delay + CaptureMarginSeconds) * rate);
-            long framesAhead = Math.Max(AppUploadFrames * 2,
-                ((rawAhead + AppUploadFrames - 1) / AppUploadFrames) * AppUploadFrames);
             if (appPrimed)
             {
-                if (appCaptureGeneration != window.Generation || appBuffer.WrittenThrough < window.FirstFrame ||
-                    (appRunning && CapturedFrameAt(now, rate) >= appBuffer.WrittenThrough))
+                if (appCaptureGeneration != window.Generation || appBuffer.WrittenThrough < window.FirstFrame)
                 {
                     StopBufferedApplication();
                 }
+                else if (appRunning && CapturedFrameAt(now, rate) >= appBuffer.WrittenThrough)
+                {
+                    // Distinguish a paused/silent app (no new packets in the ring) from a main-thread frame stall
+                    // (fresh packets are already waiting in the ring). On a frame stall, step up the adaptive cushion
+                    // and recover immediately from the ring without discarding captured audio or running ClearAll.
+                    if (window.EndFrame - appBuffer.WrittenThrough >= AppUploadFrames)
+                    {
+                        double shortfall = (CapturedFrameAt(now, rate) - appBuffer.WrittenThrough) / (double)rate;
+                        double targetCushion = Math.Max(appAdaptiveCushion + AdaptiveStepSeconds,
+                            Math.Max(frameDelta, shortfall + CaptureMarginSeconds) - delay);
+                        appAdaptiveCushion = Math.Min(MaxAdaptiveCushionSeconds, Math.Max(0, targetCushion));
+                        appAdaptiveShrinkAt = now + AdaptiveDecayWaitSeconds;
+                        PauseBufferedApplicationOutput(builtIn);
+                        foreach (var endpoint in endpoints.Values) PauseBufferedApplicationOutput(endpoint);
+                        appPrimed = appRunning = false;
+                        appRebuildBuffer = false;
+                        appSkipSilence = false;
+                    }
+                    else
+                    {
+                        StopBufferedApplication();
+                    }
+                }
             }
+            if (appRunning && appAdaptiveCushion > 0 && now >= appAdaptiveShrinkAt && !ring.Sounding)
+            {
+                appAdaptiveCushion = 0;
+                appAdaptiveShrinkAt = 0;
+            }
+            // Choose the reserve ahead of playback rounded to full upload blocks so priming never stalls on a partial block.
+            long maxFramesAhead = Math.Max(AppUploadFrames * 2,
+                ((ring.Capacity - AppUploadFrames * 8) / AppUploadFrames) * AppUploadFrames);
+            long rawAhead = (long)Math.Ceiling((delay + CaptureMarginSeconds + appAdaptiveCushion) * rate);
+            long framesAhead = Math.Min(maxFramesAhead, Math.Max(AppUploadFrames * 2,
+                ((rawAhead + AppUploadFrames - 1) / AppUploadFrames) * AppUploadFrames));
             if (!appPrimed)
             {
                 appCaptureGeneration = window.Generation;
-                // After a pause, underrun, or delay change, discard pre-pause audio and rebuild a fresh buffer
-                // starting from the live edge. On a fresh start with existing ring audio, start from the newest
-                // framesAhead window so startup stays responsive.
+                // After a pause, app silence underrun, or delay change, discard pre-pause audio and rebuild a fresh
+                // buffer from the live edge. On a fresh start or frame-stall recovery, start from the newest
+                // framesAhead window already captured in the ring so playback resumes immediately.
                 long resetFrame = appRebuildBuffer
                     ? window.EndFrame
                     : Math.Max(window.FirstFrame, window.EndFrame - framesAhead);
                 appRebuildBuffer = false;
+                ClearDirtyBlocks(appBuffer, ref appClearedThrough);
                 appBuffer.Reset(resetFrame);
-                appBuffer.ClearAll();
                 appClearedThrough = resetFrame;
                 appLimiter.Reset();
                 if (appWooferBuffer != null)
                 {
+                    ClearDirtyBlocks(appWooferBuffer, ref appWooferClearedThrough);
                     appWooferBuffer.Reset(resetFrame);
-                    appWooferBuffer.ClearAll();
                     appWooferClearedThrough = resetFrame;
                     appWooferBass.Reset();
                     appWooferLimiter.Reset();
@@ -168,7 +203,8 @@ namespace SailwindRadio.Audio
             for (int count = 0; count < MaxAppUploadsPerTick &&
                 appBuffer.WrittenThrough + AppUploadFrames <= window.EndFrame; count++)
             {
-                if (!appBuffer.TryAppend(retainFrom, AppUploadFrames, readCapturedFrames)) break;
+                int available = (int)Math.Min(Int32.MaxValue, window.EndFrame - appBuffer.WrittenThrough);
+                if (appBuffer.TryAppendBatch(retainFrom, available, readCapturedFrames) == 0) break;
             }
             if (appWooferBuffer != null)
             {
@@ -176,8 +212,8 @@ namespace SailwindRadio.Audio
                 {
                     long syncFrom = Math.Max(window.FirstFrame, appRunning ? playFrame : appBuffer.FirstFrame);
                     StopWooferOutputs(appWooferBuffer);
+                    ClearDirtyBlocks(appWooferBuffer, ref appWooferClearedThrough);
                     appWooferBuffer.Reset(syncFrom);
-                    appWooferBuffer.ClearAll();
                     appWooferClearedThrough = syncFrom;
                     appWooferBass.Reset();
                     appWooferLimiter.Reset();
@@ -185,7 +221,8 @@ namespace SailwindRadio.Audio
                 for (int count = 0; count < MaxAppUploadsPerTick &&
                     appWooferBuffer.WrittenThrough + AppUploadFrames <= window.EndFrame; count++)
                 {
-                    if (!appWooferBuffer.TryAppend(retainFrom, AppUploadFrames, readCapturedWooferFrames)) break;
+                    int available = (int)Math.Min(Int32.MaxValue, window.EndFrame - appWooferBuffer.WrittenThrough);
+                    if (appWooferBuffer.TryAppendBatch(retainFrom, available, readCapturedWooferFrames) == 0) break;
                 }
             }
 
@@ -228,18 +265,28 @@ namespace SailwindRadio.Audio
             }
         }
 
+        private static void ClearDirtyBlocks(BufferedAudioClip buffer, ref long clearedThrough)
+        {
+            if (buffer == null) return;
+            long from = Math.Max(buffer.FirstFrame, clearedThrough);
+            long dirty = Math.Min(buffer.CapacityFrames, buffer.WrittenThrough - from);
+            if (dirty >= buffer.BlockFrames)
+            {
+                int aligned = (int)((dirty / buffer.BlockFrames) * buffer.BlockFrames);
+                buffer.ClearSpan(from, aligned);
+            }
+            clearedThrough = buffer.WrittenThrough;
+        }
+
         private static void ClearBehind(BufferedAudioClip buffer, ref long clearedThrough, long playFrame)
         {
             long limit = playFrame - AppUploadFrames * ClearBehindBlocks;
             if (clearedThrough < buffer.FirstFrame) clearedThrough = buffer.FirstFrame;
-            int cleared = 0;
-            while (cleared < MaxAppUploadsPerTick && clearedThrough + AppUploadFrames <= limit &&
-                clearedThrough + AppUploadFrames <= buffer.WrittenThrough)
-            {
-                buffer.ClearBlock(clearedThrough);
-                clearedThrough += AppUploadFrames;
-                cleared++;
-            }
+            long available = Math.Min(limit, buffer.WrittenThrough) - clearedThrough;
+            if (available < buffer.ClearChunkFrames) return;
+            int toClear = (int)Math.Min(buffer.ClearChunkFrames * 4L,
+                (available / buffer.ClearChunkFrames) * buffer.ClearChunkFrames);
+            clearedThrough += buffer.ClearSpan(clearedThrough, toClear);
         }
 
         private static void RewriteFutureBlocks(BufferedAudioClip buffer, long fromFrame,
@@ -379,7 +426,10 @@ namespace SailwindRadio.Audio
                 foreach (var endpoint in endpoints.Values) PauseBufferedApplicationOutput(endpoint);
                 appPrimed = appRunning = false;
             }
-            // Pausing, underrunning, or changing delay wipes the buffer so unpausing rebuilds a full fresh reserve.
+            // Pausing, app silence, or changing delay wipes the buffer so unpausing rebuilds a fresh reserve.
+            appAdaptiveCushion = 0;
+            appAdaptiveShrinkAt = 0;
+            lastAppUpdateDsp = 0;
             appRebuildBuffer = true;
             appSkipSilence = true;
         }
@@ -419,6 +469,9 @@ namespace SailwindRadio.Audio
             bufferedCapture = null;
             appClearedThrough = 0;
             appWooferClearedThrough = 0;
+            appAdaptiveCushion = 0;
+            appAdaptiveShrinkAt = 0;
+            lastAppUpdateDsp = 0;
             appRebuildBuffer = false;
             appSkipSilence = false;
         }
