@@ -19,7 +19,7 @@ namespace SailwindRadio.Audio
         internal static readonly RadioSpeakerProfile BuiltIn = new RadioSpeakerProfile(.25f, 12f, 900f, 5000f);
         internal static readonly RadioSpeakerProfile Small = new RadioSpeakerProfile(.35f, 15f, 600f, 9000f);
         internal static readonly RadioSpeakerProfile Normal = new RadioSpeakerProfile(.65f, 20f, 160f, 18000f);
-        internal static readonly RadioSpeakerProfile TurboWoofer = new RadioSpeakerProfile(1f, 20f, 20f, 140f, true);
+        internal static readonly RadioSpeakerProfile TurboWoofer = new RadioSpeakerProfile(2f, 20f, 20f, 140f, true);
         internal static RadioSpeakerProfile ForKind(int kind)
         {
             var role = DeviceKind.Role(kind);
@@ -42,7 +42,9 @@ namespace SailwindRadio.Audio
         private AudioHighPassFilter highPass;
         private AudioLowPassFilter lowPass;
         private float smoothedObstruction;
-        private bool initialized;
+        private bool initialized, applied;
+        private Vector3 lastPosition;
+        private float lastSpatialBlend, lastMaxDistance, lastHighPass, lastLowPass, lastVolume;
         // The inputs of the latest Update, so a start can apply them without waiting for the next frame.
         private float masterVolume;
         private Vector3 listener;
@@ -83,18 +85,23 @@ namespace SailwindRadio.Audio
                 highPass = null;
                 warning("Radio high-pass filter unavailable: " + ex.Message);
             }
-            try
+            // Woofers already run a steeper 4th-order 140 Hz low-pass before upload, and their cutoff never
+            // moves with obstruction, so skip the redundant native AudioLowPassFilter on woofer voices.
+            if (!profile.IsWoofer)
             {
-                lowPass = Emitter.AddComponent<AudioLowPassFilter>();
-                if (lowPass == null) throw new InvalidOperationException("Low-pass component unavailable");
-                lowPass.cutoffFrequency = profile.LowPass;
-                lowPass.lowpassResonanceQ = 1f;
-            }
-            catch (Exception ex)
-            {
-                if (lowPass != null) UnityEngine.Object.Destroy(lowPass);
-                lowPass = null;
-                warning("Radio low-pass filter unavailable: " + ex.Message);
+                try
+                {
+                    lowPass = Emitter.AddComponent<AudioLowPassFilter>();
+                    if (lowPass == null) throw new InvalidOperationException("Low-pass component unavailable");
+                    lowPass.cutoffFrequency = profile.LowPass;
+                    lowPass.lowpassResonanceQ = 1f;
+                }
+                catch (Exception ex)
+                {
+                    if (lowPass != null) UnityEngine.Object.Destroy(lowPass);
+                    lowPass = null;
+                    warning("Radio low-pass filter unavailable: " + ex.Message);
+                }
             }
         }
 
@@ -116,19 +123,49 @@ namespace SailwindRadio.Audio
         internal void Apply()
         {
             if (Emitter == null || Source == null) return;
-            Emitter.transform.position = Position;
-            Source.spatialBlend = Carried || Flat ? 0f : 1f;
-            Source.maxDistance = Profile.Radius;
+            if (!applied || Position.x != lastPosition.x || Position.y != lastPosition.y || Position.z != lastPosition.z)
+            {
+                Emitter.transform.position = Position;
+                lastPosition = Position;
+            }
+            float spatialBlend = Carried || Flat ? 0f : 1f;
+            if (!applied || spatialBlend != lastSpatialBlend)
+            {
+                Source.spatialBlend = spatialBlend;
+                lastSpatialBlend = spatialBlend;
+            }
+            if (!applied || Profile.Radius != lastMaxDistance)
+            {
+                Source.maxDistance = Profile.Radius;
+                lastMaxDistance = Profile.Radius;
+            }
             float effectiveObstruction = Carried ? 0f : smoothedObstruction;
-            if (highPass != null) highPass.cutoffFrequency = Profile.HighPass;
-            float closedCutoff = Math.Min(1500f, Profile.LowPass);
+            if (highPass != null && (!applied || Profile.HighPass != lastHighPass))
+            {
+                highPass.cutoffFrequency = Profile.HighPass;
+                lastHighPass = Profile.HighPass;
+            }
             if (lowPass != null)
-                lowPass.cutoffFrequency = Profile.LowPass + (closedCutoff - Profile.LowPass) * effectiveObstruction;
+            {
+                float closedCutoff = Math.Min(1500f, Profile.LowPass);
+                float cutoff = Profile.LowPass + (closedCutoff - Profile.LowPass) * effectiveObstruction;
+                if (!applied || Math.Abs(cutoff - lastLowPass) > .005f)
+                {
+                    lowPass.cutoffFrequency = cutoff;
+                    lastLowPass = cutoff;
+                }
+            }
             float distanceGain = !listenerKnown ? 0f : Carried ? 1f : DistanceGain(Vector3.Distance(Position, listener), Profile.Radius);
             float local = Profile.IsWoofer ? 1f : Clamp(LocalVolume);
             float bassGain = Profile.IsWoofer ? (float)Math.Sqrt(Clamp(Bass)) : 1f;
-            Source.volume = Profile.Gain * masterVolume * masterVolume * local * local * bassGain * distanceGain *
-                (1f - (Profile.IsWoofer ? .4f : .65f) * effectiveObstruction);
+            float volume = Clamp(Profile.Gain * masterVolume * masterVolume * local * local * bassGain * distanceGain *
+                (1f - (Profile.IsWoofer ? .4f : .65f) * effectiveObstruction));
+            if (!applied || Math.Abs(volume - lastVolume) > 1e-7f || (volume == 0f && lastVolume != 0f))
+            {
+                Source.volume = volume;
+                lastVolume = volume;
+            }
+            applied = true;
         }
 
         internal void Stop(bool clearClip = false)

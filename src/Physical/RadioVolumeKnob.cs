@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace SailwindRadio.Physical
@@ -21,6 +22,7 @@ namespace SailwindRadio.Physical
     {
         public RadioItemController Radio;
         public RadioKnobMode Mode;
+        internal static Action<RadioItemController, RadioKnobMode, float> OnKnobChanged { get; set; }
         private UnityEngine.Object capturedCharacter;
         private UnityEngine.Object capturedController;
         private UnityEngine.Object capturedCrosshair;
@@ -62,7 +64,15 @@ namespace SailwindRadio.Physical
             if (!Radio)
                 return;
             if (stickyClickedBy && CanInteract)
-                Radio.State.SetKnobLevel(Mode, Mathf.Clamp01(Radio.State.KnobLevel(Mode) + GameInput.GetScrollAxis() * .25f));
+            {
+                float scroll = GameInput.GetScrollAxis();
+                if (scroll != 0f)
+                {
+                    float next = Mathf.Clamp01(Radio.State.KnobLevel(Mode) + scroll * .25f);
+                    Radio.State.SetKnobLevel(Mode, next);
+                    OnKnobChanged?.Invoke(Radio, Mode, next);
+                }
+            }
             float level = Radio.State.KnobLevel(Mode);
             lookText = Mode.ToString() + " " + Mathf.RoundToInt(level * 100) + "%";
         }

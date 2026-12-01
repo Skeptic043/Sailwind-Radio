@@ -110,11 +110,16 @@ public static class MouseLook
         UnityEngine.Cursor.lockState=enabled?UnityEngine.CursorLockMode.Locked:UnityEngine.CursorLockMode.None;
     }
 }
+public class GoPointer:UnityEngine.Component
+{
+    public ShipItem HeldItem;
+    public ShipItem GetHeldItem()=>HeldItem;
+}
 public class BoatDamage:UnityEngine.Component { }
 public class SaveableObject:UnityEngine.Component { }
 public class ShipItem:UnityEngine.Component
 {
-    public bool held;
+    public GoPointer held;
     public bool nailed;
     public bool DisembarkRestricted;
     public int DisembarkChanges;

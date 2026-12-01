@@ -18,6 +18,7 @@
     <Compile Include="OggChecks.cs" />
     <Compile Include="ApplicationRingChecks.cs" />
     <Compile Include="BufferedAudioClipChecks.cs" />
+    <Compile Include="RemoteAudioChecks.cs" />
     <Content Include="Fixtures/stereo-noise.mp3" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures/sine-stereo.ogg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

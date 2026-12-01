@@ -26,11 +26,27 @@ static partial class AudioChecks
             MediaControls.Merge(MediaControls.Command.Next, MediaControls.Command.PlayPause) == MediaControls.Command.PlayPause,
             "Any other command replaces what was waiting");
         Check(MediaControls.ShouldSendShutdownPause(true, true, true, false) &&
-            !MediaControls.ShouldSendShutdownPause(true, true, false, true) &&
             MediaControls.ShouldSendShutdownPause(false, false, false, true) &&
+            !MediaControls.ShouldSendShutdownPause(true, true, false, false) &&
             !MediaControls.ShouldSendShutdownPause(false, false, false, false),
-            "Shutdown pause only fires for a playing media session or a sounding window");
+            "Shutdown pause fires for a playing media session or a sounding app, and never for a silent paused one");
+        Check(MediaControls.ShouldSendShutdownPause(true, true, false, true),
+            "Shutdown pause still fires for a sounding app whose media session does not report Playing");
+        Check(MediaControls.ShouldRefreshBeforeShutdownPause(false, false, false) &&
+            MediaControls.ShouldRefreshBeforeShutdownPause(true, false, true) &&
+            !MediaControls.ShouldRefreshBeforeShutdownPause(true, true, true) &&
+            !MediaControls.ShouldRefreshBeforeShutdownPause(true, false, false),
+            "Shutdown pause refreshes the cached session when its state is unknown or disagrees with live sound");
+        Check(MediaControls.ChooseSession(new[] { false, true, false }, -1) == 1 &&
+            MediaControls.ChooseSession(new[] { false, true }, 0) == 1,
+            "An app with several media sessions, such as browser tabs, is controlled through the one playing");
+        Check(MediaControls.ChooseSession(new[] { false, false, false }, 2) == 2,
+            "With none playing, the session already in use stays, so Play returns to the tab the radio paused");
+        Check(MediaControls.ChooseSession(new[] { false, false }, -1) == 0 &&
+            MediaControls.ChooseSession(new bool[0], -1) == -1,
+            "Otherwise the first session is used, and an app without one has none");
         CheckInternetRadioStream();
+        CheckRemoteAudioAndHostTap();
         {
             string discordOld = @"C:\Users\player\AppData\Local\Discord\app-1.0.9163\Discord.exe";
             string discordNew = @"C:\Users\player\AppData\Local\Discord\app-1.0.9164\Discord.exe";
@@ -408,6 +424,7 @@ static partial class AudioChecks
         var normalLow = AudioLowPassFilter.Last;
         player.SetEndpoint(3, new Vector3(), false, 3, 1, .7f, 0);
         var woofer = AudioSource.Last;
+        var wooferHigh = AudioHighPassFilter.Last;
         var wooferLow = AudioLowPassFilter.Last;
         player.EndEndpoints();
         player.Tick(new Vector3(), false);
@@ -428,12 +445,12 @@ static partial class AudioChecks
             "All voices expire together before their uploaded PCM runs out");
         Check(smallHigh.cutoffFrequency == 600 && smallLow.cutoffFrequency == 9000 && small.maxDistance == 15 &&
             normalHigh.cutoffFrequency == 160 && normalLow.cutoffFrequency == 18000 && normal.maxDistance == 20 &&
-            wooferLow.cutoffFrequency == 140 && small.bypassReverbZones && normal.bypassReverbZones && woofer.bypassReverbZones,
-            "Small, normal and woofer outputs receive distinct native tone and range profiles without external reverb");
+            wooferHigh.cutoffFrequency == 20 && wooferLow == normalLow && small.bypassReverbZones && normal.bypassReverbZones && woofer.bypassReverbZones,
+            "Small, normal and woofer outputs receive distinct native tone and range profiles without external reverb or redundant woofer low-pass");
         Check(Math.Abs(small.volume - .35f * .5f * .5f * .8f * .8f) < .000001f,
             "Small speaker tone change retains its previous local and master gain");
-        Check(Math.Abs(woofer.volume - .25f * (float)Math.Sqrt(.7f)) < .000001f,
-            "Woofer bass strength scales only its local bass output");
+        Check(Math.Abs(woofer.volume - 2f * .25f * (float)Math.Sqrt(.7f)) < .000001f,
+            "Woofer applies 2x bass emphasis on AudioSource volume while scaling only its local bass output");
 
         AudioSettings.dspTime = 501.05;
         // Give the native cursor a one-frame difference from the shared DSP clock.
@@ -655,8 +672,8 @@ static partial class AudioChecks
             filter.Process(signal, 2);
             double low = 0, high = 0;
             for (int i = rate / 2; i < rate; i++) { low += signal[i * 2] * signal[i * 2]; high += signal[i * 2 + 1] * signal[i * 2 + 1]; }
-            Check(low > 10000 * high && low > rate * .008,
-                "Fourth-order woofer filter preserves 70 Hz and rejects 1 kHz at sample rate " + rate);
+            Check(low > 10000 * high && low > rate * .002 && low < rate * .003,
+                "Fourth-order woofer filter preserves 70 Hz at unity gain and rejects 1 kHz at sample rate " + rate);
             filter.SetProfile(rate == 48000 ? 44100 : 48000, true);
             Array.Clear(signal, 0, signal.Length); filter.Process(signal, 2);
             Check(Array.TrueForAll(signal, value => value == 0), "Sample-rate change replaces coefficient bank and clears old delay state");

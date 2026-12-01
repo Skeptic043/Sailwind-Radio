@@ -163,9 +163,15 @@ namespace SailwindRadio.Audio
                 StopOutputs();
                 StopBufferedApplication();
                 StopBufferedInternetStream();
+                StopBufferedRemote();
                 resetRequested = false;
             }
             lastDsp = dsp;
+            if (remoteRing != null)
+            {
+                TickRemote(WantsToPlay(suspended));
+                return;
+            }
             if (application != null)
             {
                 TickApplication(WantsToPlay(suspended), paused || AudioListener.pause);
@@ -245,6 +251,7 @@ namespace SailwindRadio.Audio
         // failed, an internet radio stream, or an application. Only then do they need cabin muffling.
         internal bool Audible(bool suspended) =>
             !disposed && WantsToPlay(suspended) && (application != null ||
+                (remoteRing != null && remoteScheduled) ||
                 (internetStream != null && failure == null && streamScheduled) ||
                 (clip != null && failure == null && !TrackEnded));
 
@@ -252,7 +259,7 @@ namespace SailwindRadio.Audio
         private bool Loading { get { return streamed != null && clip == null; } }
 
         // The current song stays named while opening, paused or suspended, but not once it ends or fails.
-        public bool NamesTrack => !disposed && state.Powered && failure == null && !TrackEnded && (clip != null || Loading || internetStream != null);
+        public bool NamesTrack => !disposed && state.Powered && failure == null && !TrackEnded && (clip != null || Loading || internetStream != null || remoteRing != null);
 
         public void CapturePosition()
         {
@@ -321,7 +328,7 @@ namespace SailwindRadio.Audio
                 musicBuffer = new BufferedAudioClip("Sailwind Radio buffered music", streamed.SampleRate,
                     streamed.Channels, capacity, Math.Min(capacity, MusicUploadFrames));
                 musicBuffer.Reset(frame);
-                readMusicFrames = streamed.TryCopy;
+                readMusicFrames = ReadMusicFrames;
                 readMusicWooferFrames = ReadMusicWooferFrames;
                 musicWooferBass.SetProfile(streamed.SampleRate, true);
                 musicWooferLimiter.Reset();
@@ -336,6 +343,13 @@ namespace SailwindRadio.Audio
             foreach (var endpoint in endpoints.Values)
                 if (endpoint.Profile != null && endpoint.Profile.IsWoofer) return true;
             return false;
+        }
+
+        private bool ReadMusicFrames(long firstFrame, float[] data, int frames)
+        {
+            if (streamed == null || !streamed.TryCopy(firstFrame, data, frames)) return false;
+            EmitAudioTap(data, frames, streamed.Channels, streamed.SampleRate, firstFrame);
+            return true;
         }
 
         private bool ReadMusicWooferFrames(long firstFrame, float[] data, int frames)
@@ -714,11 +728,15 @@ namespace SailwindRadio.Audio
                 AudioSettings.OnAudioConfigurationChanged -= OnAudioConfigurationChanged;
                 try
                 {
-                    try { DisposeApplication(); }
+                    try { ReleaseRemote(); }
                     finally
                     {
-                        try { ReleaseTrack(); }
-                        finally { ReleasePreload(); }
+                        try { DisposeApplication(); }
+                        finally
+                        {
+                            try { ReleaseTrack(); }
+                            finally { ReleasePreload(); }
+                        }
                     }
                 }
                 finally

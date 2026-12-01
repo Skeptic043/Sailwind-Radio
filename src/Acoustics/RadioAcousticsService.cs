@@ -218,6 +218,11 @@ namespace SailwindRadio.Acoustics
         private bool Walled(InteriorEffectsTrigger trigger, Vector3 source, Vector3 listener) =>
             Live(trigger) && volumeOf.TryGetValue(trigger, out var volume) && HasPhysicalBoundary(volume, source, listener);
 
+        // Short-circuit diffraction offsets used only when the direct center ray is blocked,
+        // so grazing a table edge, railing, hatch coaming, or doorframe stays clear.
+        private const float ClearanceLift = .3f;
+        private const float ClearanceSide = .35f;
+
         private bool HasPhysicalBoundary(Volume volume, Vector3 source, Vector3 listener)
         {
             Transform walk = null;
@@ -234,15 +239,30 @@ namespace SailwindRadio.Acoustics
             if (!Finite(source) || !Finite(listener)) return true;
             Vector3 delta = listener - source;
             if (delta.sqrMagnitude <= .0001f) return false;
+            if (!RayBlocked(walk, source, listener)) return false;
+            if (!RayBlocked(walk, source + new Vector3(0f, ClearanceLift, 0f), listener)) return false;
+            Vector3 side = new Vector3(-delta.z, 0f, delta.x);
+            side = side.sqrMagnitude > .0001f ? side.normalized * ClearanceSide : new Vector3(ClearanceSide, 0f, 0f);
+            if (!RayBlocked(walk, source, listener + side)) return false;
+            if (!RayBlocked(walk, source, listener - side)) return false;
+            return true;
+        }
+
+        private bool RayBlocked(Transform walk, Vector3 source, Vector3 listener)
+        {
+            Vector3 delta = listener - source;
+            if (delta.sqrMagnitude <= .0001f) return false;
+            // Layer 2 is Ignore Raycast (where Sailwind puts ItemRigidbody and ItemSubcollider cargo);
+            // Layer 5 is UI.
             int count = Physics.RaycastNonAlloc(source, delta.normalized, hits, delta.magnitude,
-                ~(1 << 5), QueryTriggerInteraction.Ignore);
+                ~((1 << 2) | (1 << 5)), QueryTriggerInteraction.Ignore);
             if (count >= hits.Length) return true; // Truncation cannot establish a clear ray.
             for (int i = 0; i < count; i++)
             {
                 Collider collider = hits[i].collider;
                 if (!collider || collider.isTrigger || !collider.enabled || !collider.gameObject.activeInHierarchy) continue;
-                if (collider.GetComponentInParent<ShipItem>() || collider == Refs.charController ||
-                    collider.GetComponentInParent<PlayerControllerMirror>()) continue;
+                if (collider.GetComponentInParent<ShipItem>() || collider.GetComponentInParent<ItemRigidbody>() ||
+                    collider == Refs.charController || collider.GetComponentInParent<PlayerControllerMirror>()) continue;
                 if (walk)
                 {
                     if (!collider.transform.IsChildOf(walk)) continue;

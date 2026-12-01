@@ -144,6 +144,17 @@ internal static class Program
             for(int i=0;i<100;i++) service.ObstructionAt(radio,new(100),false);
             Check(Physics.Queries==queries,"rays are cast only at the once-a-second check");
             var wall=new BoxCollider {isTrigger=false}; wall.transform.parent=walk;
+            // Grazing a railing/table/coaming on only the center ray clears via the lifted diffraction probe.
+            Physics.HitSelector=(origin,_)=>origin.y==0 ? new[]{new RaycastHit{collider=wall}} : Array.Empty<RaycastHit>();
+            int beforeGraze=Physics.Queries; Later(service);
+            Equal(service.ObstructionAt(radio,new(100),false),0,"grazing a low lip on only the center ray stays clear");
+            Check(Physics.Queries-beforeGraze==2,"clearance probes short-circuit on the first unobstructed ray");
+            // Grazing a post/doorframe where center and lifted rays hit still clears on a horizontal side probe.
+            Physics.HitSelector=(_,dir)=>Math.Abs(dir.z)<.01f ? new[]{new RaycastHit{collider=wall}} : Array.Empty<RaycastHit>();
+            int beforeSide=Physics.Queries; Later(service);
+            Equal(service.ObstructionAt(radio,new(100),false),0,"grazing a narrow post or doorframe clears on a side probe");
+            Check(Physics.Queries-beforeSide==3,"side probe short-circuits once a clear path around the edge is found");
+            Physics.HitSelector=null;
             Physics.Hits=new[]{new RaycastHit{collider=wall}}; Later(service);
             Equal(service.ObstructionAt(radio,new(100),false),1,"actual cabin wall in owning walk hierarchy retains muffling");
             cabin.doors=new[]{new GPButtonTrapdoor {Open=true}};
@@ -154,10 +165,13 @@ internal static class Program
             Equal(service.ObstructionAt(radio,new(100),false),0,"another boat's nearby fixed collider cannot become this cabin's wall");
             var item=new ShipItem(); item.transform.parent=walk;
             var itemCollider=new BoxCollider {isTrigger=false}; itemCollider.transform.parent=item.transform;
+            var cargoBody=new ItemRigidbody(); cargoBody.transform.parent=walk;
+            var cargoCollider=new BoxCollider {isTrigger=false}; cargoCollider.transform.parent=cargoBody.transform;
             var avatar=new PlayerControllerMirror(); avatar.transform.parent=walk;
             var avatarCollider=new BoxCollider {isTrigger=false}; avatarCollider.transform.parent=avatar.transform;
-            Physics.Hits=new[]{new RaycastHit{collider=itemCollider},new RaycastHit{collider=avatarCollider}}; Later(service);
-            Equal(service.ObstructionAt(radio,new(100),false),0,"device cargo and player colliders cannot muffle their own endpoint");
+            Physics.Hits=new[]{new RaycastHit{collider=itemCollider},new RaycastHit{collider=cargoCollider},new RaycastHit{collider=avatarCollider}}; Later(service);
+            Equal(service.ObstructionAt(radio,new(100),false),0,"device cargo, walk-space ItemRigidbody, and player colliders cannot muffle their own endpoint");
+            Check((Physics.LastMask & (1 << 2)) == 0 && (Physics.LastMask & (1 << 5)) == 0,"wall raycasts exclude Ignore Raycast (layer 2) and UI (layer 5)");
             Physics.Hits=new[]{new RaycastHit{collider=wall}};
             Equal(service.ObstructionAt(radio,new(100),true),0,"carried output bypasses cabin checks");
             walk.lossyScale=new(2,2,2); Later(service);
@@ -182,9 +196,10 @@ internal static class Program
             BoatCamera.on=true; listener.transform.position=new(300); service.Tick();
             queries=Physics.Queries;
             Equal(service.ObstructionAt(radio,new(100),false,true),1,"switching to the head checks its walls at once");
-            Check(Physics.Queries==queries+1,"a switch casts one ray");
+            int afterSwitch=Physics.Queries;
+            Check(afterSwitch==queries+4,"a walled switch casts the center ray plus three clearance probes");
             service.ObstructionAt(radio,new(100),false,true);
-            Check(Physics.Queries==queries+1,"staying on the head casts no more until the next check");
+            Check(Physics.Queries==afterSwitch,"staying on the head casts no more until the next check");
             BoatCamera.on=false; Refs.ovrCameraRig=null; listener.transform.position=new(105); service.Tick();
         }
         Physics.Hits=new[] {new RaycastHit {collider=new BoxCollider {isTrigger=false}}};

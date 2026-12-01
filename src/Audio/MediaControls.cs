@@ -16,6 +16,7 @@ namespace SailwindRadio.Audio
         private const int AsyncCompleted = 1, AsyncStarted = 0;
         private static readonly Guid StaticsId = new Guid("2050c4ee-11a0-57de-aed7-c97c70338245");
         private static readonly Guid AsyncInfoId = new Guid("00000036-0000-0000-C000-000000000046");
+        private static readonly Guid UnknownId = new Guid("00000000-0000-0000-C000-000000000046");
         private readonly string program;
         private readonly string[] identities;
         private readonly Thread worker;
@@ -100,14 +101,16 @@ namespace SailwindRadio.Audio
             catch (ObjectDisposedException) { }
         }
 
-        // Pure decision rule for shutdown pauses:
-        // - With a Windows media session whose playback state is known, pause only if it is actually Playing.
-        // - Otherwise (no session or unknown state), pause only if the app was actually making sound.
-        internal static bool ShouldSendShutdownPause(bool hasSession, bool statusKnown, bool sessionPlaying, bool wasSounding)
-        {
-            if (hasSession && statusKnown) return sessionPlaying;
-            return wasSounding;
-        }
+        // Pure decision rule for shutdown pauses: pause when the media session reports Playing or the app was heard,
+        // since a session can miss what is playing (another browser tab, a player between states). A silent app
+        // whose session is not playing is left alone, so it never gets a stray command.
+        internal static bool ShouldSendShutdownPause(bool hasSession, bool statusKnown, bool sessionPlaying, bool wasSounding) =>
+            (hasSession && statusKnown && sessionPlaying) || wasSounding;
+
+        // Refresh a cached session before shutdown pause if its state is unreadable or if it says
+        // not playing while capture still hears audio (for example, another browser tab started playing).
+        internal static bool ShouldRefreshBeforeShutdownPause(bool statusKnown, bool sessionPlaying, bool wasSounding) =>
+            !statusKnown || (!sessionPlaying && wasSounding);
 
         internal bool Join(int milliseconds) => worker.Join(milliseconds);
 
@@ -205,8 +208,10 @@ namespace SailwindRadio.Audio
         // window, which takes the buttons instead.
         private void Locate(IntPtr manager, ref IntPtr session, ref IntPtr window)
         {
+            // Found while the current session is still held, so Find can recognize it in the new list.
+            IntPtr found = manager == IntPtr.Zero ? IntPtr.Zero : Find(manager, session);
             ComCalls.Release(ref session);
-            session = manager == IntPtr.Zero ? IntPtr.Zero : Find(manager);
+            session = found;
             window = session == IntPtr.Zero ? AppWindows.Find(program) : IntPtr.Zero;
         }
 
@@ -252,25 +257,72 @@ namespace SailwindRadio.Audio
             finally { ComCalls.Release(ref statics); }
         }
 
-        // The first session the application owns, or zero.
-        private IntPtr Find(IntPtr manager)
+        // The application's session to control, or zero. A browser can own one session per tab, so the one playing
+        // wins. Without one, the session already in use stays, so Play reaches the tab the radio paused.
+        private IntPtr Find(IntPtr manager, IntPtr current)
         {
             IntPtr sessions;
             if (ComCalls.Method<PointerMethod>(manager, SlotSessions)(manager, out sessions) < 0) return IntPtr.Zero;
+            var matches = new List<IntPtr>();
             try
             {
                 int count;
                 if (ComCalls.Method<IntMethod>(sessions, SlotSize)(sessions, out count) < 0) return IntPtr.Zero;
+                var playing = new List<bool>();
+                int held = -1;
                 for (int index = 0; index < count; index++)
                 {
                     IntPtr session;
                     if (ComCalls.Method<ItemMethod>(sessions, SlotGetAt)(sessions, index, out session) < 0) continue;
-                    if (Matches(Text(session, SlotIdentity))) return session;
-                    ComCalls.Release(ref session);
+                    if (!Matches(Text(session, SlotIdentity))) { ComCalls.Release(ref session); continue; }
+                    if (held < 0 && SameComObject(session, current)) held = matches.Count;
+                    matches.Add(session);
+                    playing.Add(TryIsPlaying(session, out bool isPlaying) && isPlaying);
                 }
-                return IntPtr.Zero;
+                int chosen = ChooseSession(playing, held);
+                if (chosen < 0) return IntPtr.Zero;
+                IntPtr result = matches[chosen];
+                matches[chosen] = IntPtr.Zero;
+                return result;
             }
-            finally { ComCalls.Release(ref sessions); }
+            finally
+            {
+                for (int index = 0; index < matches.Count; index++)
+                {
+                    IntPtr unused = matches[index];
+                    ComCalls.Release(ref unused);
+                }
+                ComCalls.Release(ref sessions);
+            }
+        }
+
+        // Pure choice among an application's sessions: the first playing one, else the one held (index, or -1),
+        // else the first. -1 when the application has none.
+        internal static int ChooseSession(IList<bool> playing, int held)
+        {
+            for (int index = 0; index < playing.Count; index++) if (playing[index]) return index;
+            if (held >= 0 && held < playing.Count) return held;
+            return playing.Count > 0 ? 0 : -1;
+        }
+
+        // COM identity is defined by IUnknown, so two wrappers for the same session still match.
+        private static bool SameComObject(IntPtr first, IntPtr second)
+        {
+            if (first == IntPtr.Zero || second == IntPtr.Zero) return false;
+            if (first == second) return true;
+            IntPtr a = IntPtr.Zero, b = IntPtr.Zero;
+            try
+            {
+                Guid id = UnknownId;
+                if (ComCalls.Method<QueryMethod>(first, 0)(first, ref id, out a) < 0 || a == IntPtr.Zero) return false;
+                if (ComCalls.Method<QueryMethod>(second, 0)(second, ref id, out b) < 0 || b == IntPtr.Zero) return false;
+                return a == b;
+            }
+            finally
+            {
+                ComCalls.Release(ref b);
+                ComCalls.Release(ref a);
+            }
         }
 
         private Track Read(IntPtr session)
@@ -293,9 +345,9 @@ namespace SailwindRadio.Audio
             if (session != IntPtr.Zero)
             {
                 bool statusKnown = TryIsPlaying(session, out bool playing);
-                if (!statusKnown)
+                if (ShouldRefreshBeforeShutdownPause(statusKnown, playing, wasSounding))
                 {
-                    // Cached session may have gone stale between 1-second refreshes; look it up once more.
+                    // Cached session may have gone stale or belong to another tab between 1-second refreshes.
                     Locate(manager, ref session, ref window);
                     if (session != IntPtr.Zero) statusKnown = TryIsPlaying(session, out playing);
                 }
@@ -305,7 +357,7 @@ namespace SailwindRadio.Audio
                     if (!FireAndWait(session, Command.Pause, ShutdownPauseMilliseconds))
                     {
                         Locate(manager, ref session, ref window);
-                        if (session != IntPtr.Zero && (!TryIsPlaying(session, out playing) || playing))
+                        if (session != IntPtr.Zero && ShouldSendShutdownPause(true, TryIsPlaying(session, out playing), playing, wasSounding))
                             FireAndWait(session, Command.Pause, ShutdownPauseMilliseconds);
                     }
                     return;

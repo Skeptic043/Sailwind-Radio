@@ -399,11 +399,84 @@ namespace SailwindRadio.Physical
         {
             if (!CanAct(item) || !item.IsPlacedForControls)
                 return false;
+            if (RadioSync.IsGuestSession)
+            {
+                RadioSync.NotifyGuestAction(item.InstanceId, action);
+                return true;
+            }
             if (action == RadioAction.Power)
                 SwitchPower(item);
             else if (item.State.Role == DeviceRole.Radio)
                 ActionRequested?.Invoke(item, action);
             return true;
+        }
+
+        internal int[] GetTrackedIds() => arbiter.TrackedIds();
+
+        internal bool TryGetSyncState(int id, out RadioState state)
+        {
+            if (arbiter.TryGet(id, out state)) return true;
+            var live = FindItem(id);
+            if (live != null && live.State != null) { state = live.State; return true; }
+            state = null;
+            return false;
+        }
+
+        internal bool ApplySyncState(int id, bool powered, bool paused, float volume,
+            float localVolume, float bass, bool speakerEnabled, bool shuffle)
+        {
+            if (!TryGetSyncState(id, out var state)) return false;
+            if (state.Role == DeviceRole.Radio)
+            {
+                arbiter.SetPower(id, powered, CaptureAndStop);
+                state.Paused = !powered || paused;
+                state.Shuffle = shuffle;
+            }
+            else
+            {
+                state.SpeakerEnabled = speakerEnabled;
+            }
+            state.Volume = float.IsNaN(volume) ? state.Volume : Mathf.Clamp01(volume);
+            state.LocalVolume = float.IsNaN(localVolume) ? state.LocalVolume : Mathf.Clamp01(localVolume);
+            state.Bass = float.IsNaN(bass) ? state.Bass : Mathf.Clamp01(bass);
+            return true;
+        }
+
+        internal void ClearRecordsForJoin()
+        {
+            foreach (var item in items)
+                if (item && item.State != null && item.State.Role == DeviceRole.Radio)
+                    item.SuspendPlayback?.Invoke();
+            store.Load(null);
+            arbiter.Reset(Array.Empty<RadioRecord>());
+        }
+
+        internal bool ExecuteSyncAction(int id, RadioAction action)
+        {
+            if (action == RadioAction.Collections) return false;
+            var item = FindItem(id);
+            if (!item || !CanAct(item)) return false;
+            if (action == RadioAction.Power)
+                SwitchPower(item);
+            else if (item.State.Role == DeviceRole.Radio)
+                ActionRequested?.Invoke(item, action);
+            return true;
+        }
+
+        internal bool SetSyncKnobLevel(int id, RadioKnobMode mode, float level)
+        {
+            if (!TryGetSyncState(id, out var state)) return false;
+            state.SetKnobLevel(mode, float.IsNaN(level) ? state.KnobLevel(mode) : Mathf.Clamp01(level));
+            var item = FindItem(id);
+            if (item) WriteCanonical(item.RecordOwner.InstanceId);
+            return true;
+        }
+
+        internal RadioItemController FindItem(int id)
+        {
+            for (int i = 0; i < items.Count; i++)
+                if (items[i] && items[i].InstanceId == id) return items[i];
+            return null;
         }
 
         private void SwitchPower(RadioItemController item)

@@ -17,7 +17,7 @@ namespace SailwindRadio.Physical
         internal static bool IsPlayerOwned(ShipItem item)
         {
             if (!item) return false;
-            if (item.held) return true;
+            if (item.held && item.held.GetHeldItem() == item) return true;
             var slots = GPButtonInventorySlot.inventorySlots;
             if (slots != null) foreach (var slot in slots) if (slot && slot.currentItem == item) return true;
             return false;
@@ -55,12 +55,24 @@ namespace SailwindRadio.Physical
             return player.Known && player.Root == vessel.Root;
         }
 
+        // Most devices share the player's current boat, so remembering the last validated model/root pair
+        // avoids repeated per-frame GetComponent lookups while still re-checking on boat or parent changes.
+        private static Transform cachedModel, cachedRoot;
+
         private static DeviceVessel Normalize(Transform model)
         {
             if (!model) return new DeviceVessel(true, null);
             var root = model.parent;
-            return root && root.GetComponent<BoatDamage>() && root.GetComponent<SaveableObject>()
-                ? new DeviceVessel(true, root) : new DeviceVessel(false, null);
+            if (!root) return new DeviceVessel(false, null);
+            if (cachedModel && cachedRoot && model == cachedModel && root == cachedRoot)
+                return new DeviceVessel(true, cachedRoot);
+            if (root.GetComponent<BoatDamage>() && root.GetComponent<SaveableObject>())
+            {
+                cachedModel = model;
+                cachedRoot = root;
+                return new DeviceVessel(true, root);
+            }
+            return new DeviceVessel(false, null);
         }
     }
 }

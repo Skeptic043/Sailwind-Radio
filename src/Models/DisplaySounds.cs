@@ -83,6 +83,9 @@ namespace SailwindRadio.Models
     {
         private const int PoolSize = 6;
         private const float FadeSeconds = .15f, MinDistance = .25f, MaxDistance = 12f;
+        // Unity's Logarithmic rolloff clamps above zero at maxDistance instead of silencing, so use a
+        // custom inverse-distance curve that fades smoothly to exact zero at 12 m to match the radio.
+        private static readonly AnimationCurve RolloffCurve = BuildRolloffCurve();
         private readonly DisplaySoundBank bank;
         private readonly List<AudioSource> pool = new List<AudioSource>();
         private readonly AudioSource loop;
@@ -115,13 +118,37 @@ namespace SailwindRadio.Models
             loop.clip = bank.Pick("run");
         }
 
+        private static AnimationCurve BuildRolloffCurve()
+        {
+            var curve = new AnimationCurve(
+                new Keyframe(0f, 1f),
+                new Keyframe(MinDistance / MaxDistance, 1f),
+                new Keyframe(1f / MaxDistance, DistanceGain(1f)),
+                new Keyframe(3f / MaxDistance, DistanceGain(3f)),
+                new Keyframe(6f / MaxDistance, DistanceGain(6f)),
+                new Keyframe(9f / MaxDistance, DistanceGain(9f)),
+                new Keyframe(1f, 0f));
+            curve.preWrapMode = WrapMode.ClampForever;
+            curve.postWrapMode = WrapMode.ClampForever;
+            return curve;
+        }
+
+        private static float DistanceGain(float distance)
+        {
+            if (distance <= MinDistance) return 1f;
+            if (distance >= MaxDistance) return 0f;
+            float fade = 1f - (distance - MinDistance) / (MaxDistance - MinDistance);
+            return (MinDistance / distance) * fade;
+        }
+
         private static AudioSource Source(GameObject emitter, bool looped)
         {
             var source = emitter.AddComponent<AudioSource>();
             source.playOnAwake = false;
             source.loop = looped;
             source.spatialBlend = 1f;
-            source.rolloffMode = AudioRolloffMode.Logarithmic;
+            source.SetCustomCurve(AudioSourceCurveType.CustomRolloff, RolloffCurve);
+            source.rolloffMode = AudioRolloffMode.Custom;
             source.minDistance = MinDistance;
             source.maxDistance = MaxDistance;
             source.dopplerLevel = 0f;
@@ -144,7 +171,7 @@ namespace SailwindRadio.Models
                     source.spatialBlend = flat ? 0f : 1f;
                 loop.spatialBlend = flat ? 0f : 1f;
             }
-            hearing = flat ? MinDistance / Mathf.Clamp(Vector3.Distance(origin.position, head), MinDistance, MaxDistance) : 1f;
+            hearing = flat ? DistanceGain(Vector3.Distance(origin.position, head)) : 1f;
         }
 
         // Voices may still sound, a loop runs or fades, or a coalesced burst waits for its window.

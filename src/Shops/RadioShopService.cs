@@ -17,6 +17,7 @@ namespace SailwindRadio.Shops
             internal ShopRestock Clock = new ShopRestock();
             internal GameObject Anchor;
             internal RadioShopStock Stock;
+            internal ShipItem StockItem;
         }
         private sealed class Vendor
         {
@@ -55,6 +56,7 @@ namespace SailwindRadio.Shops
         private float nextSafetyScan;
         private bool disposed;
         private bool supported;
+        internal bool RestockSuppressed { get; set; }
 
         internal RadioShopService(RadioWorldService world, Action<string> warn)
         {
@@ -179,20 +181,22 @@ namespace SailwindRadio.Shops
             foreach (var slot in vendor.Slots)
             {
                 slot.Clock.Tick(Time.deltaTime);
-                if (slot.Clock.Occupied && (!slot.Stock || slot.Stock.Purchased || slot.Stock.GetComponent<ShipItem>().sold))
+                if (slot.Clock.Occupied && (!slot.Stock || slot.Stock.Purchased || !slot.StockItem || slot.StockItem.sold))
                 {
                     slot.Clock.Removed();
                     slot.Stock = null;
+                    slot.StockItem = null;
                     if (slot.Anchor) UnityEngine.Object.Destroy(slot.Anchor);
                     slot.Anchor = null;
                 }
                 if (slot.Stock)
                 {
                     ProtectStock(slot.Stock);
-                    slot.Stock.gameObject.SetActive(StockVisible(vendor, slot.Stock, open, saleReady));
+                    bool visible = StockVisible(vendor, slot.Stock, open, saleReady);
+                    if (slot.Stock.gameObject.activeSelf != visible) slot.Stock.gameObject.SetActive(visible);
                     continue;
                 }
-                if (!merchantReady || !slot.Clock.Ready || !SpawnsHere(vendor, SlotPosition(vendor, slot))) continue;
+                if (RestockSuppressed || !merchantReady || !slot.Clock.Ready || !SpawnsHere(vendor, SlotPosition(vendor, slot))) continue;
                 // Failed stock creation is retried separately from simulation-time restocking.
                 if (vendor.InitialStockAttempted && Time.unscaledTime < vendor.NextStockAttempt) continue;
                 attemptedStock = true;
@@ -434,10 +438,12 @@ namespace SailwindRadio.Shops
                 stock.Shop = vendor.Area;
                 stock.Controller = controller;
                 stock.Anchor = anchor.transform;
-                controller.GetComponent<ShipItem>().AddToShop(vendor.Area);
+                var stockItem = controller.GetComponent<ShipItem>();
+                stockItem.AddToShop(vendor.Area);
                 controller.SetShopStock(true);
                 slot.Anchor = anchor;
                 slot.Stock = stock;
+                slot.StockItem = stockItem;
                 slot.Clock.Spawned();
                 stock.gameObject.SetActive(false);
                 Physics.SyncTransforms();

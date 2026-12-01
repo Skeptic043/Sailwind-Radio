@@ -78,7 +78,7 @@ namespace SailwindRadio.Audio
                     z2[index] = b2[stage] * value - a2[stage] * result;
                     value = result;
                 }
-                return (float)(value * 2); // Bounded bass emphasis before the limiter.
+                return (float)value; // Unity passband gain; bass emphasis is applied on AudioSource.volume.
             }
         }
     }

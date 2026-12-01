@@ -55,6 +55,44 @@ namespace SailwindRadio.Playback
 
         internal bool TryGet(int id, out RadioState state) => states.TryGetValue(id, out state);
 
+        internal int[] TrackedIds()
+        {
+            var ids = new List<int>(states.Count);
+            foreach (var key in states.Keys) ids.Add(key);
+            return ids.ToArray();
+        }
+
+        internal void SetPower(int id, bool powered, Action<int> captureAndStop)
+        {
+            if (!states.TryGetValue(id, out var selected) || selected.Role != DeviceRole.Radio) return;
+            if (!powered)
+            {
+                if (selected.Powered) captureAndStop(id);
+                TurnOff(selected);
+                if (ActiveId == id) ActiveId = 0;
+                return;
+            }
+            foreach (var pair in states)
+            {
+                if (pair.Key == id || !WantsPlayback(pair.Value)) continue;
+                captureAndStop(pair.Key);
+                TurnOff(pair.Value);
+            }
+            selected.Powered = true;
+            ActiveId = id;
+        }
+
+        internal void TrackStacked(int baseId, RadioState stackedRadio)
+        {
+            int stackedId = StackedId(baseId);
+            if (stackedRadio == null)
+            {
+                Remove(stackedId);
+                return;
+            }
+            states[stackedId] = stackedRadio;
+        }
+
         internal void Remove(int id)
         {
             states.Remove(id);

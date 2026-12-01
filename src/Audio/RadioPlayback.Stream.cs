@@ -221,7 +221,9 @@ namespace SailwindRadio.Audio
 
         private bool ReadInternetStreamFrames(long firstFrame, float[] data, int frames)
         {
-            return internetStream != null && internetStream.TryCopy(firstFrame, data, frames);
+            if (internetStream == null || !internetStream.TryCopy(firstFrame, data, frames)) return false;
+            EmitAudioTap(data, frames, InternetRadioStream.Channels, internetStream.SampleRate, firstFrame);
+            return true;
         }
 
         private bool ReadInternetStreamWooferFrames(long firstFrame, float[] data, int frames)

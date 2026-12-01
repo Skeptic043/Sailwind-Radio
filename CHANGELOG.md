@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.0
+
+### Added
+- Added `SailwindRadio.RadioSync` API (`ApiVersion = 1`) for [multiplayer mods](https://github.com/DiamondMiner99/sailwind-coop) to sync device state, guest controls, stacking, host audio, and track display without needing to reflect into Radio's internals
+
+### Fixed
+- Fixed a radio carried by another player in [co-op](https://github.com/DiamondMiner99/sailwind-coop) sometimes sounding as if you were carrying it
+- Fixed woofers sounding quieter than before 1.6.1
+- Fixed audio muffling triggering too easily
+- Fixed regional radio display mechanism sounds remaining audible past the 12 meter radio range
+- Reduced rare external app audio hitches while sleeping with `AppBufferSeconds` at 0
+- Fixed external apps such as browser videos continuing to play silently while they shouldn't be
+
+### Changed
+- Reduced per-frame CPU work and memory allocations during playback, hovering, and shop updates
+
 ## 1.6.6
 
 ### Fixed

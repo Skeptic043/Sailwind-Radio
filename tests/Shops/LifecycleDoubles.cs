@@ -82,6 +82,7 @@ namespace UnityEngine
         public string name;
         public static readonly List<GameObject> All=new();
         public bool activeInHierarchy=true;
+        public bool activeSelf=>activeInHierarchy;
         public Transform transform;
         private readonly Dictionary<Type,Component> parts=new();
         public GameObject(string name=""){this.name=name;transform=new Transform{gameObject=this};parts[typeof(Transform)]=transform;All.Add(this);}

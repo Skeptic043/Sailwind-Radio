@@ -6,7 +6,7 @@ namespace SailwindRadio.Audio
     public sealed partial class RadioPlayback
     {
         internal const float MaximumAppBufferSeconds = 2.5f;
-        private const double CaptureMarginSeconds = .06;
+        private const double CaptureMarginSeconds = .10;
         private const double MaxAdaptiveCushionSeconds = .40;
         private const double AdaptiveStepSeconds = .08;
         private const double AdaptiveDecayWaitSeconds = 10.0;
@@ -396,6 +396,7 @@ namespace SailwindRadio.Audio
             int samples = frames * ApplicationRing.Channels;
             for (int i = 0; i < samples; i++) data[i] *= gain;
             appLimiter.Process(data, ApplicationRing.Channels, frames, 1f, bufferedCapture.SampleRate);
+            EmitAudioTap(data, frames, ApplicationRing.Channels, bufferedCapture.SampleRate, firstFrame);
             return true;
         }
 

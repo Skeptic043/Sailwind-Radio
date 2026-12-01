@@ -18,10 +18,10 @@ namespace SailwindRadio
 {
     [BepInPlugin(Id, "Sailwind Radio", Version)]
     [BepInProcess("Sailwind.exe")]
-    public sealed class Plugin : BaseUnityPlugin
+    public sealed class Plugin : BaseUnityPlugin, RadioSync.IHostBridge
     {
         public const string Id = "local.sailwind.radio";
-        public const string Version = "1.6.6";
+        public const string Version = "1.7.0";
         private static Plugin instance;
         private Harmony harmony;
         private RadioWorldService world;
@@ -40,6 +40,8 @@ namespace SailwindRadio
         private Task<List<AudioApplication>> applicationList;
         private List<AudioApplication> lastApplications;
         private RadioPlaybackSet<RadioItemController> radios;
+        private Action<RadioItemController, RadioPlayback, RadioQueue, bool> tickPlayback;
+        private static readonly Func<RadioItemController, int> radioId = item => item ? item.InstanceId : 0;
         private readonly HashSet<RadioItemController> seen = new HashSet<RadioItemController>();
         private readonly List<RadioItemController> removed = new List<RadioItemController>();
         private bool ready;
@@ -50,6 +52,7 @@ namespace SailwindRadio
         private void Awake()
         {
             instance = this;
+            tickPlayback = TickPlayback;
             try
             {
                 musicFolders = Config.Bind("Music", "MusicFolders", "",
@@ -110,6 +113,7 @@ namespace SailwindRadio
                 world.BeforeSave += CapturePositions;
                 world.ActionRequested += HandleAction;
                 world.RadioReplaced += (from, to) => radios.Move(from, to);
+                RadioVolumeKnob.OnKnobChanged = HandleKnobChanged;
                 shops = new RadioShopService(world, Warn);
                 menus.CollectionsChanged += SelectCollections;
                 menus.ApplicationChosen += ChooseApplication;
@@ -119,6 +123,7 @@ namespace SailwindRadio
                 InstallSuspendBoundary(typeof(StartMenu), "GameToSettings");
                 InstallSuspendBoundary(typeof(Sleep), "FallAsleep");
                 ready = true;
+                RadioSync.Attach(this);
                 // Count only. Folder paths are personal and players share this log in reports.
                 int folderCount = 0;
                 foreach (string folder in (musicFolders.Value ?? "").Split('|'))
@@ -237,8 +242,7 @@ namespace SailwindRadio
                 onlyLoading = !paused && Loading;
                 bool suspended = paused || onlyLoading;
                 // Each radio's playback failure is contained by the set. Anything else stops the mod below.
-                radios.Tick(Time.realtimeSinceStartup, world.ActiveRadioId, item => item ? item.InstanceId : 0,
-                    TickPlayback, suspended);
+                radios.Tick(Time.realtimeSinceStartup, world.ActiveRadioId, radioId, tickPlayback, suspended);
             }
             catch (Exception error)
             {
@@ -259,10 +263,7 @@ namespace SailwindRadio
                 seen.Add(item);
                 radios.Add(item, item.State);
             }
-            removed.Clear();
-            foreach (var item in radios.Keys)
-                if (!item || !seen.Contains(item)) removed.Add(item);
-            foreach (var item in removed) radios.Remove(item);
+            radios.Prune(seen, removed);
         }
 
         // Native hooks reach the current engine through the set, so a replaced engine is never called.
@@ -283,6 +284,7 @@ namespace SailwindRadio
         private void TickShops()
         {
             if (shops == null) return;
+            shops.RestockSuppressed = RadioSync.ShopRestockSuppressed;
             try { shops.Tick(); }
             catch (Exception error)
             {
@@ -327,19 +329,34 @@ namespace SailwindRadio
             item.HearFromHead(fromHead, acoustics.HeadPosition);
             engine.SetAcoustics(fromHead ? acoustics.HeadPosition : acoustics.ListenerPosition, acoustics.ListenerKnown, obstruction, fromHead);
             engine.SetCarried(place.Carried);
+            bool active = item.InstanceId == world.ActiveRadioId;
+            bool useRemote = RadioSync.IsRemoteAudioActive && active;
+            engine.TapRadioId = item.InstanceId;
+            engine.AudioTap = active && !useRemote ? RadioSync.AudioTapHandler : null;
+            engine.SetRemoteInput(useRemote ? RadioSync.RemoteRing : null);
             engine.BeginEndpoints();
-            if (item.InstanceId == world.ActiveRadioId && item.State.Powered)
+            if (active && item.State.Powered)
                 ConnectSpeakers(place.Vessel, engine, place.VisualPosition, fromHead, audible, item.State.Volume);
             engine.EndEndpoints();
             engine.Tick(position, suspended, suspended && !onlyLoading);
-            if (!suspended && item.State.Powered && !item.State.Paused)
+            if (!RadioSync.IsGuestSession && !useRemote)
             {
-                bool changed = engine.LoadFailed ? queue.TrackFailed(engine.FailedPath) :
-                    engine.TrackEnded && queue.TrackEnded();
-                if (changed) engine.SetTrack(item.State.TrackPath);
+                if (!suspended && item.State.Powered && !item.State.Paused)
+                {
+                    bool changed = engine.LoadFailed ? queue.TrackFailed(engine.FailedPath) :
+                        engine.TrackEnded && queue.TrackEnded();
+                    if (changed) engine.SetTrack(item.State.TrackPath);
+                }
+                engine.PreloadTrack(active && item.State.Powered ? queue.PeekNext() : "");
             }
-            engine.PreloadTrack(item.InstanceId == world.ActiveRadioId && item.State.Powered
-                ? queue.PeekNext() : "");
+            if (useRemote || RadioSync.IsGuestSession)
+            {
+                RadioSync.ReadRemoteTrackInfo(out int trackRadioId, out string remoteTitle, out string remoteArtist, out string remoteAlbum);
+                bool hasTrack = active && (trackRadioId == 0 || trackRadioId == item.InstanceId);
+                item.SetTrackInfo(hasTrack ? remoteTitle : "", hasTrack ? remoteArtist : "",
+                    hasTrack ? remoteAlbum : "", item.State.Powered && songHover.Value);
+                return;
+            }
             var application = engine.PlayingApplication;
             if (application != null)
             {
@@ -355,13 +372,13 @@ namespace SailwindRadio
                 string title = info.Title, artist = info.Artist, album = info.Album;
                 if (!string.IsNullOrEmpty(engine.StreamTitle))
                 {
-                    title = TitleText.Plain(engine.StreamTitle);
-                    artist = TitleText.Plain(engine.StreamArtist ?? "");
-                    album = TitleText.Plain(engine.StreamStation ?? "");
+                    title = engine.StreamTitle;
+                    artist = engine.StreamArtist ?? "";
+                    album = engine.StreamStation ?? "";
                 }
                 else if (!string.IsNullOrEmpty(engine.StreamStation) && string.IsNullOrEmpty(info.Artist))
                 {
-                    title = TitleText.Plain(engine.StreamStation);
+                    title = engine.StreamStation;
                 }
                 item.SetTrackInfo(title, artist, album, engine.NamesTrack && songHover.Value);
             }
@@ -382,6 +399,12 @@ namespace SailwindRadio
                 engine.SetEndpoint(speaker.InstanceId, speakerPosition, place.Carried, speaker.State.Kind,
                     localVolume, speaker.State.Bass, obstruction);
             }
+        }
+
+        private static void HandleKnobChanged(RadioItemController item, RadioKnobMode mode, float level)
+        {
+            if (item && RadioSync.IsGuestSession)
+                RadioSync.NotifyGuestKnob(item.InstanceId, mode, level);
         }
 
         private void HandleAction(RadioItemController item, RadioAction action)
@@ -574,6 +597,8 @@ namespace SailwindRadio
         private void Shutdown()
         {
             ready = false;
+            RadioSync.Detach(this);
+            RadioVolumeKnob.OnKnobChanged = null;
             ReleaseRadioControls();
             CapturePositions();
             radios?.Clear();
@@ -594,5 +619,69 @@ namespace SailwindRadio
             harmony = null;
             if (instance == this) instance = null;
         }
+
+        int RadioSync.IHostBridge.ActiveRadioId => world != null ? world.ActiveRadioId : 0;
+
+        int[] RadioSync.IHostBridge.GetDeviceIds() => world != null ? world.GetTrackedIds() : Array.Empty<int>();
+
+        bool RadioSync.IHostBridge.TryGetDeviceState(int instanceId, out bool powered, out bool paused, out float volume,
+            out float localVolume, out float bass, out bool speakerEnabled, out bool shuffle, out int[] stackedKinds)
+        {
+            if (world != null && world.TryGetSyncState(instanceId, out var state))
+            {
+                powered = state.Powered;
+                paused = state.Paused;
+                volume = state.Volume;
+                localVolume = state.LocalVolume;
+                bass = state.Bass;
+                speakerEnabled = state.SpeakerEnabled;
+                shuffle = state.Shuffle;
+                var above = state.Above();
+                stackedKinds = above.Count == 0 ? Array.Empty<int>() : new int[above.Count];
+                for (int i = 0; i < above.Count; i++) stackedKinds[i] = above[i].Kind;
+                return true;
+            }
+            powered = paused = speakerEnabled = shuffle = false;
+            volume = localVolume = bass = 0f;
+            stackedKinds = Array.Empty<int>();
+            return false;
+        }
+
+        bool RadioSync.IHostBridge.ApplyDeviceState(int instanceId, bool powered, bool paused, float volume,
+            float localVolume, float bass, bool speakerEnabled, bool shuffle) =>
+            world != null && world.ApplySyncState(instanceId, powered, paused, volume, localVolume, bass, speakerEnabled, shuffle);
+
+        bool RadioSync.IHostBridge.ApplyStackChain(int baseInstanceId, int[] stackedKinds) =>
+            world != null && world.ApplySyncStackChain(baseInstanceId, stackedKinds);
+
+        bool RadioSync.IHostBridge.TryGetTrackInfo(int radioId, out string title, out string artist, out string album)
+        {
+            var item = world?.FindItem(radioId);
+            if (item)
+            {
+                title = item.TrackTitle;
+                artist = item.TrackArtist;
+                album = item.TrackAlbum;
+                return true;
+            }
+            title = artist = album = "";
+            return false;
+        }
+
+        void RadioSync.IHostBridge.ClearRecordsForJoin() => world?.ClearRecordsForJoin();
+
+        bool RadioSync.IHostBridge.ExecuteAction(int instanceId, RadioAction action) =>
+            world != null && world.ExecuteSyncAction(instanceId, action);
+
+        bool RadioSync.IHostBridge.SetKnobLevel(int instanceId, RadioKnobMode mode, float level) =>
+            world != null && world.SetSyncKnobLevel(instanceId, mode, level);
+
+        bool RadioSync.IHostBridge.ExecuteStack(int baseInstanceId, int heldInstanceId) =>
+            world != null && world.ExecuteSyncStack(baseInstanceId, heldInstanceId);
+
+        bool RadioSync.IHostBridge.ExecuteUnstack(int baseInstanceId) =>
+            world != null && world.ExecuteSyncUnstack(baseInstanceId);
+
+        void RadioSync.IHostBridge.Warn(string message) => Warn(message);
     }
 }

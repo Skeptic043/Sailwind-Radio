@@ -115,6 +115,30 @@ namespace SailwindRadio.Physical
             var target = held ? StackTarget(pointer, heldItem) : null;
             if (!CanStack(target, held)) return false;
             var root = target.RecordOwner;
+            if (RadioSync.IsGuestSession)
+            {
+                RadioSync.NotifyGuestStack(root.InstanceId, held.InstanceId);
+                return true;
+            }
+            return StackControllers(root, held, pointer);
+        }
+
+        internal bool ExecuteSyncStack(int baseId, int heldId)
+        {
+            var target = FindItem(baseId);
+            var held = FindItem(heldId);
+            if (!target || !held || held.IsStackTop) return false;
+            var root = target.RecordOwner;
+            if (root == held || root.State.Above().Count + 1 + held.State.Above().Count + 1 > DeviceKind.MaximumStack ||
+                !DeviceKind.CanStack(InChain(root, -1).Kind, held.State.Kind) ||
+                !root.IsPlacedForControls || !held.Item || !held.Item.sold || !CanAct(root) || !CanAct(held))
+                return false;
+            return StackControllers(root, held, null);
+        }
+
+        private bool StackControllers(RadioItemController root, RadioItemController held, GoPointer pointer)
+        {
+            var heldItem = held.Item;
             int heldId = held.InstanceId, radioId = GlobalRadioArbiter.RadioId(heldId, held.State);
             // The held Radio's state must exist and the stack's Radio ID be free, so nothing can fail after the destroy.
             if (radioId != 0 && (!arbiter.TryGet(radioId, out _) || arbiter.TryGet(GlobalRadioArbiter.StackedId(root.InstanceId), out _)))
@@ -131,7 +155,7 @@ namespace SailwindRadio.Physical
                     body.detectCollisions = false;
                     body.isKinematic = true;
                 }
-                pointer.DropItem();
+                if (pointer) pointer.DropItem();
                 heldItem.DestroyItem();
             }
             catch (Exception error)
@@ -163,7 +187,65 @@ namespace SailwindRadio.Physical
         internal bool TryUnstack(RadioItemController root, GoPointer pointer)
         {
             if (!root || root.IsStackTop || root.State.Stacked == null || !root.IsPlacedForControls ||
-                !pointer || pointer.GetHeldItem() || !CanAct(root) || !ReadyForShop || !TryGetTemplate(InChain(root, -1).Kind, out var template))
+                !pointer || pointer.GetHeldItem() || !CanAct(root))
+                return false;
+            if (RadioSync.IsGuestSession)
+            {
+                RadioSync.NotifyGuestUnstack(root.InstanceId);
+                return true;
+            }
+            return UnstackController(root, pointer);
+        }
+
+        internal bool ExecuteSyncUnstack(int baseId)
+        {
+            var target = FindItem(baseId);
+            if (!target) return false;
+            var root = target.RecordOwner;
+            if (!root || root.IsStackTop || root.State.Stacked == null || !root.IsPlacedForControls || !CanAct(root))
+                return false;
+            return UnstackController(root, null);
+        }
+
+        internal bool ApplySyncStackChain(int baseId, int[] stackedKinds)
+        {
+            var target = FindItem(baseId);
+            if (!target) return false;
+            var root = target.RecordOwner;
+            if (!root || root.IsStackTop || root.State == null) return false;
+            stackedKinds = stackedKinds ?? Array.Empty<int>();
+            if (stackedKinds.Length + 1 > DeviceKind.MaximumStack) return false;
+            int previousKind = root.State.Kind;
+            for (int i = 0; i < stackedKinds.Length; i++)
+            {
+                int kind = stackedKinds[i];
+                if (kind < 0 || kind >= DeviceKind.Count || !DeviceKind.CanStack(previousKind, kind)) return false;
+                previousKind = kind;
+            }
+            var oldRadio = RadioIn(root);
+            var existing = root.State.Above();
+            RadioState cursor = root.State;
+            RadioState stackedRadio = null;
+            for (int i = 0; i < stackedKinds.Length; i++)
+            {
+                RadioState node = i < existing.Count && existing[i].Kind == stackedKinds[i]
+                    ? existing[i]
+                    : RadioState.NewDevice(stackedKinds[i]);
+                cursor.Stacked = node;
+                cursor = node;
+                if (node.Role == DeviceRole.Radio) stackedRadio = node;
+            }
+            cursor.Stacked = null;
+            arbiter.TrackStacked(root.InstanceId, stackedRadio);
+            root.SyncStack();
+            var newRadio = RadioIn(root);
+            if (oldRadio && oldRadio != newRadio) RadioReplaced?.Invoke(oldRadio, newRadio);
+            return true;
+        }
+
+        private bool UnstackController(RadioItemController root, GoPointer pointer)
+        {
+            if (!ReadyForShop || !TryGetTemplate(InChain(root, -1).Kind, out var template))
                 return false;
             var below = InChain(root, -2);
             var stacked = below.Stacked;
@@ -227,8 +309,11 @@ namespace SailwindRadio.Physical
             root.SyncStack();
             if (stackedRadio) RadioReplaced?.Invoke(stackedRadio, controller);
             // A failed pickup leaves the device standing where the top was.
-            try { pointer.PickUpItem(item); }
-            catch (Exception error) { warn("The unstacked device stays in place: " + error.Message); }
+            if (pointer)
+            {
+                try { pointer.PickUpItem(item); }
+                catch (Exception error) { warn("The unstacked device stays in place: " + error.Message); }
+            }
             return true;
         }
     }

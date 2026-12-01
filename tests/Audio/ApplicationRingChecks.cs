@@ -80,6 +80,52 @@ static partial class AudioChecks
         sync.ClearResume();
         sync.Tick(false, 12.7, false, false, 8200, false, c => { sent.Add(c); return true; });
         Check(sent.Count == 5, "Manual radio pause clears pending game-unpause retries");
+
+        // A sounding app whose media session does not report Playing, such as a video in another browser tab
+        // than the session found, or a player between states, is still paused rather than left running unheard.
+        sent.Clear();
+        var mismatch = new ApplicationPauseSync();
+        mismatch.Tick(true, 20.0, true, true, 100, false, c => { sent.Add(c); return true; });
+        Check(mismatch.PausedForGame && sent.Count == 1 && sent[0] == MediaControls.Command.Pause,
+            "Game pause sends Pause to a sounding app even when its media session does not report Playing");
+        // Sound still arriving after the fade: Pause again every half second, at most three times, then report it.
+        mismatch.Tick(true, 20.5, true, true, 200, false, c => { sent.Add(c); return true; });
+        Check(sent.Count == 1, "A fading app is not asked again before the settle time");
+        for (double at = 21.0; at <= 22.01; at += .5)
+            mismatch.Tick(true, at, true, true, 300, false, c => { sent.Add(c); return true; });
+        Check(sent.Count == 4 && sent.TrueForAll(c => c == MediaControls.Command.Pause) && !mismatch.PauseFailed,
+            "An app still sounding after Pause is asked again three times");
+        mismatch.Tick(true, 22.5, true, true, 400, false, c => { sent.Add(c); return true; });
+        mismatch.Tick(true, 23.5, true, true, 500, false, c => { sent.Add(c); return true; });
+        Check(sent.Count == 4 && mismatch.PauseFailed, "An app that ignores every Pause is reported once, not asked forever");
+        // Its sound was never what Pause reached, so unpausing sends no Play that could start a tab the player paused.
+        mismatch.Tick(false, 24.0, true, true, 600, false, c => { sent.Add(c); return true; });
+        Check(sent.Count == 4 && !mismatch.PausedForGame, "Unpausing after a Pause that did not silence the app sends no Play");
+        mismatch.Reset();
+        Check(!mismatch.PauseFailed, "A new capture or app starts without an earlier pause failure");
+        // A Pause sent on sound alone that did silence the app is resumed on unpause.
+        sent.Clear();
+        var heard = new ApplicationPauseSync();
+        heard.Tick(true, 50.0, true, true, 100, false, c => { sent.Add(c); return true; });
+        heard.Tick(true, 51.0, true, false, 100, false, c => { sent.Add(c); return true; });
+        heard.Tick(false, 51.5, false, false, 100, false, c => { sent.Add(c); return true; });
+        Check(sent.Count == 2 && sent[0] == MediaControls.Command.Pause && sent[1] == MediaControls.Command.Play,
+            "An app paused on sound alone that went quiet is resumed on unpause");
+        // An app that went quiet after Pause is not asked again.
+        sent.Clear();
+        var quiet = new ApplicationPauseSync();
+        quiet.Tick(true, 40.0, true, true, 100, true, c => { sent.Add(c); return true; });
+        quiet.Tick(true, 41.0, true, false, 100, false, c => { sent.Add(c); return true; });
+        quiet.Tick(true, 42.0, true, true, 200, false, c => { sent.Add(c); return true; });
+        Check(sent.Count == 1 && !quiet.PauseFailed, "An app that stopped after Pause gets no further Pause");
+        quiet.Tick(false, 43.0, false, false, 200, false, c => { sent.Add(c); return true; });
+        Check(sent.Count == 2 && sent[1] == MediaControls.Command.Play, "Unpausing after a confirmed pause sends Play");
+        // A silent app that is already paused gets nothing, whatever its session reports.
+        sent.Clear();
+        var silent = new ApplicationPauseSync();
+        silent.Tick(true, 30.0, false, false, 0, false, c => { sent.Add(c); return true; });
+        silent.Tick(true, 31.0, false, false, 0, null, c => { sent.Add(c); return true; });
+        Check(!silent.PausedForGame && sent.Count == 0, "Game pause sends nothing to a silent, already paused app");
     }
 
     static void CheckBufferedApplicationRecovery(int rate, float held)
@@ -177,8 +223,8 @@ static partial class AudioChecks
             {
                 var radio = AudioSource.Last;
                 player.SetAcoustics(new Vector3(0, 0, 0), true, 0f);
-                // Start at zero delay with a realistic ~70 ms capture lead.
-                ring.Write(Stereo((int)(rate * .07), held, -held), (int)(rate * .07));
+                // Start at zero delay with a realistic ~120 ms capture lead.
+                ring.Write(Stereo((int)(rate * .12), held, -held), (int)(rate * .12));
                 player.UpdateBufferedApplication(ring, 0f);
                 Check(radio.isPlaying && player.AppAdaptiveCushion == 0,
                     "Adaptive cushion starts at zero during healthy frame rates");
@@ -209,7 +255,7 @@ static partial class AudioChecks
 
                 // Steady ~38 fps playback batches uploads and ClearBehind into ~1 to 2 SetData calls per frame.
                 player.UpdateBufferedApplication(ring, 0f);
-                ring.Write(Stereo((int)(rate * .10), held, -held), (int)(rate * .10));
+                ring.Write(Stereo((int)(rate * .12), held, -held), (int)(rate * .12));
                 player.UpdateBufferedApplication(ring, 0f);
                 Check(radio.isPlaying, "Playback restarts cleanly for steady SetData batching check");
                 int callsBeforeSteady = radio.clip.SetDataCalls;

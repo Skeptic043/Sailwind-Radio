@@ -7,7 +7,7 @@ namespace SailwindRadio.Audio
     {
         private AudioApplication application;
         private ApplicationAudio live;
-        private bool applicationWarned;
+        private bool applicationWarned, pauseWarned;
         // The radio paused the application for a game pause and resumes it afterwards. A pause the player made stays.
         private ApplicationPauseSync appPause;
 
@@ -38,7 +38,7 @@ namespace SailwindRadio.Audio
             }
             StopApplication(false, true);
             application = chosen;
-            applicationWarned = false;
+            applicationWarned = pauseWarned = false;
             failure = null;
             FailedPath = null;
             TrackEnded = false;
@@ -67,6 +67,11 @@ namespace SailwindRadio.Audio
             {
                 appPause.Tick(gamePaused, Time.realtimeSinceStartup, live.Ring.Sounding,
                     live.Ring.SoundedWithin(250), live.Ring.LastSoundEndFrame, live.Media.SessionPlaying, live.Media.Send);
+                if (appPause.PauseFailed && !pauseWarned)
+                {
+                    pauseWarned = true;
+                    warning(application.Label + " kept playing after the radio paused it");
+                }
             }
             bool play = shouldPlay && live != null && fault == null;
             float rawDelay = AppBufferSeconds == null ? 0f : AppBufferSeconds();
@@ -100,21 +105,29 @@ namespace SailwindRadio.Audio
 
     // Coordinates game pause/unpause with an external media app. Some players (such as Spotify) fade out on
     // Pause and can ignore a Play sent during that transition, so unpausing retries idempotent Play briefly
-    // if fresh sound does not return.
+    // if fresh sound does not return. Pausing goes by what the radio hears as well as the media session, and
+    // sends Pause again while sound keeps coming after the fade.
     internal struct ApplicationPauseSync
     {
         private const double ResumePendingSeconds = 2.0;
         private const double ResumeRetryIntervalSeconds = 0.5;
         private const int MaxResumeRetries = 3;
+        private const double PauseSettleSeconds = 1.0;
+        private const int MaxPauseRetries = 3;
 
         internal bool PausedForGame;
-        private double resumePendingUntil, resumeRetryAt;
-        private int resumeRetries;
+        // Set once Pause was sent and retried while the app kept sounding.
+        internal bool PauseFailed;
+        // The media session reported Playing when the radio paused it, so unpausing resumes it whatever is heard.
+        private bool pausedPlayingSession;
+        private double resumePendingUntil, resumeRetryAt, pauseCheckAt;
+        private int resumeRetries, pauseChecks;
         private long resumeSoundBaseline;
 
         internal void Reset()
         {
-            PausedForGame = false;
+            PausedForGame = PauseFailed = false;
+            pauseChecks = 0;
             ClearResume();
         }
 
@@ -131,16 +144,48 @@ namespace SailwindRadio.Audio
         {
             if (gamePaused)
             {
-                bool active = sessionPlaying.HasValue ? sessionPlaying.Value : sounding;
+                // A session can report something other than Playing while the app plays, so sound counts too.
+                // Pause is never a toggle, and a silent app whose session is not playing is left alone.
+                bool active = sessionPlaying == true || sounding;
                 if (!PausedForGame && (active || now < resumePendingUntil))
                 {
                     PausedForGame = send(MediaControls.Command.Pause);
                     ClearResume();
+                    if (PausedForGame)
+                    {
+                        PauseFailed = false;
+                        pausedPlayingSession = sessionPlaying == true;
+                        pauseCheckAt = now + PauseSettleSeconds;
+                        pauseChecks = MaxPauseRetries + 1;
+                    }
+                }
+                // Sound still arriving after the fade means the app kept playing. Ask again, then report it.
+                else if (PausedForGame && pauseChecks > 0 && now >= pauseCheckAt)
+                {
+                    if (!recentSound) pauseChecks = 0;
+                    else if (pauseChecks == 1)
+                    {
+                        pauseChecks = 0;
+                        PauseFailed = true;
+                    }
+                    else if (send(MediaControls.Command.Pause))
+                    {
+                        pauseChecks--;
+                        pauseCheckAt = now + ResumeRetryIntervalSeconds;
+                    }
                 }
                 return;
             }
+            pauseChecks = 0;
             if (PausedForGame)
             {
+                // Sound that went on through a Pause sent only because it was heard did not come from what Pause
+                // reached, so Play would start something the player paused, such as another browser tab.
+                if (!pausedPlayingSession && recentSound)
+                {
+                    PausedForGame = false;
+                    return;
+                }
                 if (send(MediaControls.Command.Play))
                 {
                     PausedForGame = false;

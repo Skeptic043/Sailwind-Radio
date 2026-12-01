@@ -71,12 +71,14 @@ namespace UnityEngine
     public static class Physics
     {
         public static RaycastHit[] Hits = new[] {new RaycastHit {collider=new BoxCollider {isTrigger=false}}};
-        public static int Queries;
+        public static Func<Vector3, Vector3, RaycastHit[]> HitSelector;
+        public static int Queries, LastMask;
         public static Vector3 Origin, Direction;
         public static int RaycastNonAlloc(Vector3 origin,Vector3 direction,RaycastHit[] hits,float distance,int mask,QueryTriggerInteraction query)
         {
-            Queries++; Origin=origin;Direction=direction;
-            int count=Math.Min(hits.Length,Hits.Length); Array.Copy(Hits,hits,count); return count;
+            Queries++; LastMask=mask; Origin=origin;Direction=direction;
+            var selected = HitSelector != null ? HitSelector(origin, direction) : Hits;
+            int count=Math.Min(hits.Length,selected.Length); Array.Copy(selected,hits,count); return count;
         }
     }
 }
@@ -104,6 +106,7 @@ public class InteriorEffectsTrigger : UnityEngine.Behaviour
 }
 public class BoatDamage : UnityEngine.Component { }
 public class ShipItem : UnityEngine.Component { }
+public class ItemRigidbody : UnityEngine.Component { }
 public class PlayerControllerMirror : UnityEngine.Component { }
 public class BoatEmbarkCollider : UnityEngine.Component
 {

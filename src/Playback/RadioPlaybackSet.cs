@@ -29,6 +29,10 @@ namespace SailwindRadio.Playback
         private readonly Dictionary<TKey, Channel> channels = new Dictionary<TKey, Channel>();
         private readonly List<KeyValuePair<TKey, Exception>> faults = new List<KeyValuePair<TKey, Exception>>();
         private readonly List<KeyValuePair<TKey, Channel>> ticking = new List<KeyValuePair<TKey, Channel>>();
+        private readonly Func<KeyValuePair<TKey, Channel>, int> pairIdentity;
+        private readonly Action<KeyValuePair<TKey, Channel>, bool> pairTick;
+        private Func<TKey, int> activeIdentity;
+        private Action<TKey, RadioPlayback, RadioQueue, bool> activeTick;
         private readonly Func<TKey, RadioState, RadioPlayback> createEngine;
         private readonly Action<TKey, RadioPlayback> attach;
         private readonly Action<TKey> powerOff;
@@ -45,6 +49,12 @@ namespace SailwindRadio.Playback
             this.attach = attach;
             this.powerOff = powerOff;
             this.warn = warn ?? delegate { };
+            pairIdentity = pair => activeIdentity(pair.Key);
+            pairTick = (pair, blocked) =>
+            {
+                try { activeTick(pair.Key, pair.Value.Engine, pair.Value.Queue, blocked); }
+                catch (Exception error) { Record(pair.Key, error); }
+            };
         }
 
         internal ICollection<TKey> Keys { get { return channels.Keys; } }
@@ -133,17 +143,26 @@ namespace SailwindRadio.Playback
             }
         }
 
+        // Removes every key not present in keep without boxing the dictionary enumerator.
+        internal void Prune(HashSet<TKey> keep, List<TKey> scratch)
+        {
+            scratch.Clear();
+            foreach (var pair in channels)
+                if (!keep.Contains(pair.Key)) scratch.Add(pair.Key);
+            for (int i = 0; i < scratch.Count; i++) Remove(scratch[i]);
+            scratch.Clear();
+        }
+
         // Ticks every radio in arbitration order, containing each radio's failure.
         internal void Tick(double now, int activeId, Func<TKey, int> identity, Action<TKey, RadioPlayback, RadioQueue, bool> tick, bool suspended)
         {
             Recover(now);
             ticking.Clear();
             foreach (var pair in channels) if (!pair.Value.Quarantined && pair.Value.Engine != null) ticking.Add(pair);
-            PlaybackOrder.Tick(ticking, activeId, pair => identity(pair.Key), (pair, blocked) =>
-            {
-                try { tick(pair.Key, pair.Value.Engine, pair.Value.Queue, blocked); }
-                catch (Exception error) { Record(pair.Key, error); }
-            }, suspended);
+            activeIdentity = identity;
+            activeTick = tick;
+            try { PlaybackOrder.Tick(ticking, activeId, pairIdentity, pairTick, suspended); }
+            finally { activeIdentity = null; activeTick = null; }
             ticking.Clear();
             Recover(now);
         }

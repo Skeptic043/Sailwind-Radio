@@ -47,7 +47,7 @@ namespace SailwindRadio.Physical
         private static bool fontReported;
         private Material screenMaterial;
         private bool screenLit;
-        private string title = "", artist = "", album = "", displayContent = "", renderedText;
+        private string title = "", artist = "", album = "", displayContent = "", hoverTrack = "", renderedText;
         private string rawTitle, rawArtist, rawAlbum;
         private bool trackNamed;
         private readonly Dictionary<RadioVolumeKnob, float> knobAngles = new Dictionary<RadioVolumeKnob, float>();
@@ -244,7 +244,10 @@ namespace SailwindRadio.Physical
                 pulses[action.ToString().ToLowerInvariant()] = Time.unscaledTime + .16f;
         }
         // Hover text names the song while it is opening, playing, paused or suspended.
-        internal string HoverTrack => !trackNamed || title == "" ? "" : artist == "" ? title : title + "\n" + artist;
+        internal string HoverTrack => trackNamed ? hoverTrack : "";
+        internal string TrackTitle => title;
+        internal string TrackArtist => artist;
+        internal string TrackAlbum => album;
         public void SetTrackInfo(string trackTitle, string trackArtist, string trackAlbum, bool named)
         {
             trackNamed = named;
@@ -261,6 +264,7 @@ namespace SailwindRadio.Physical
             title = newTitle;
             artist = newArtist;
             album = newAlbum;
+            hoverTrack = title == "" ? "" : artist == "" ? title : title + "\n" + artist;
             displayContent = title + "\n" + artist + "\n" + album;
         }
         private static string Clean(string value, int limit)
