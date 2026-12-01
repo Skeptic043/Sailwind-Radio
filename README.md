@@ -102,6 +102,10 @@ Sailwind Radio includes [NLayer 1.16.0](https://www.nuget.org/packages/NLayer/1.
 
 The source code, documentation, original audio, shaders and walnut device models are available under the MIT License. The twelve Al'Ankh, Aestrin and Emerald device models are licensed under [CC BY-NC 4.0](ASSET_LICENSES.md), which permits sharing and adaptation with attribution for noncommercial use. Commercial use requires separate permission from skeptic043.
 
+## Multiplayer Sync API
+
+Multiplayer and co-op mods can integrate with Sailwind Radio through the public, reflection-friendly `SailwindRadio.RadioSync` class (`ApiVersion = 1`) instead of reflecting into Radio's internal classes. It covers device state, guest control and stacking hooks, a host stereo PCM tap across all audio sources, and a guest audio sink and track display setter. See [RadioSync.cs](https://github.com/Skeptic043/Sailwind-Radio/blob/main/src/Sync/RadioSync.cs) for the full contract.
+
 ## AI Use
 
 AI was used to write all of the code in this project. The original concept, design direction, testing, debugging, and release decisions are my own. If you prefer not to use mods developed with AI assistance, I understand and respect that choice.
