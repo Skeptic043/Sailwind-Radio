@@ -4,6 +4,8 @@
 
 Play your own music in Sailwind through a physical radio and speakers with 3D audio.
 
+![Sailwind Radio devices on a ship](https://raw.githubusercontent.com/Skeptic043/Sailwind-Radio/main/screenshot.jpg)
+
 ## Install
 
 ### Mod managers
