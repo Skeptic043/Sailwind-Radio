@@ -1,3 +1,5 @@
+![Sailwind Radio icon](https://raw.githubusercontent.com/Skeptic043/Sailwind-Radio/main/icon.png)
+
 # Sailwind Radio
 
 Play your own music in Sailwind through a physical radio and speakers with 3D audio.
