@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.3
+
+### Changed
+- Improved audio muffling around open corners and doorways so sound softens gradually instead of snapping to full cabin muffling
+- Improved Al'Ankh radio display readability by changing the color of the letter drums, reducing character count from 20 to 18, and making lettering bolder
+
+### Fixed
+- Fixed the top half of the Aestrin radio having no pointer hitbox
+- Fixed stacked radios and speakers clipping the front pointer hitbox of wider cabinets underneath them
+
 ## 1.7.0
 
 ### Added

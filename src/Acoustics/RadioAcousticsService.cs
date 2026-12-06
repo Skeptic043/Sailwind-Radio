@@ -17,14 +17,23 @@ namespace SailwindRadio.Acoustics
             internal Transform Model, Walk;
         }
 
+        private struct WalledBoundary
+        {
+            internal InteriorEffectsTrigger Trigger;
+            internal float Factor;
+        }
+
         // The cabins one listening point or output is in, rechecked about once a second. An output's
         // placement also holds the cabins whose wall it confirmed between it and the listening point.
         private sealed class Placement
         {
             internal readonly List<InteriorEffectsTrigger> Inside = new List<InteriorEffectsTrigger>();
-            internal readonly List<InteriorEffectsTrigger> Walled = new List<InteriorEffectsTrigger>();
+            internal readonly List<WalledBoundary> Walled = new List<WalledBoundary>();
+            internal Vector3 LastPosition;
+            internal Vector3 LastListener;
             internal bool UsedHead;
             internal float RefreshAt = float.NegativeInfinity;
+            internal float WallsAt = float.NegativeInfinity;
             internal float AskedAt;
             internal float Last;
         }
@@ -34,8 +43,10 @@ namespace SailwindRadio.Acoustics
         private const float VolumeScanSeconds = 30f;
         private const float ListenerScanSeconds = 2f;
         // Native Sailwind takes two seconds to change its own interior mix, and outputs ease
-        // muffling over a quarter second, so cabin membership only needs checking about once a second.
+        // muffling over a quarter second, so stationary cabin membership only needs checking about once a second.
         private const float PlacementSeconds = 1f;
+        private const float MoveCheckSeconds = .25f;
+        private const float MoveThresholdSqr = .25f * .25f;
         // Outputs first seen together drift apart by up to this much, so their checks don't line up.
         private const float PlacementSpread = .3f;
         private const float ForgetSeconds = 5f;
@@ -126,10 +137,12 @@ namespace SailwindRadio.Acoustics
                 ListenerKnown = Finite(ListenerPosition);
             }
             TrackHead();
-            // A listening point that has just become known is placed at once.
-            if (ListenerKnown && (!listenerWasKnown || now >= listenerPlacement.RefreshAt))
+            // A listening point that has just become known, is due for refresh, or has moved is placed at once.
+            if (ListenerKnown && (!listenerWasKnown || now >= listenerPlacement.RefreshAt ||
+                (now >= listenerPlacement.WallsAt && (ListenerPosition - listenerPlacement.LastPosition).sqrMagnitude >= MoveThresholdSqr)))
                 Place(listenerPlacement, ListenerPosition, now, 0);
-            if (HeadKnown && (!headWasKnown || now >= headPlacement.RefreshAt))
+            if (HeadKnown && (!headWasKnown || now >= headPlacement.RefreshAt ||
+                (now >= headPlacement.WallsAt && (HeadPosition - headPlacement.LastPosition).sqrMagnitude >= MoveThresholdSqr)))
                 Place(headPlacement, HeadPosition, now, 0);
             if (now >= nextSweep) Sweep(now);
         }
@@ -168,11 +181,16 @@ namespace SailwindRadio.Acoustics
             }
             bool useHead = fromHead && HeadKnown;
             var listening = useHead ? headPlacement : listenerPlacement;
-            // Switching between the head and the native listener changes which walls lie between.
-            if (now >= placement.RefreshAt || placement.UsedHead != useHead)
+            Vector3 listeningPosition = useHead ? HeadPosition : ListenerPosition;
+            bool moved = now >= placement.WallsAt &&
+                ((sourcePosition - placement.LastPosition).sqrMagnitude >= MoveThresholdSqr ||
+                 (listeningPosition - placement.LastListener).sqrMagnitude >= MoveThresholdSqr);
+            // Switching between the head and the native listener or moving around a corner refreshes walls.
+            if (now >= placement.RefreshAt || placement.UsedHead != useHead || moved)
             {
                 Place(placement, sourcePosition, now, Spread(output));
-                ConfirmWalls(placement, sourcePosition, listening, useHead ? HeadPosition : ListenerPosition);
+                ConfirmWalls(placement, sourcePosition, listening, listeningPosition);
+                placement.LastListener = listeningPosition;
                 placement.UsedHead = useHead;
             }
             placement.AskedAt = now;
@@ -192,60 +210,123 @@ namespace SailwindRadio.Acoustics
         // A confirmed wall only counts while its cabin still holds exactly one of the two, so walking out of
         // a cabin never keeps a stale wall until the output's next check.
         private static float Obstruction(List<InteriorEffectsTrigger> listening, List<InteriorEffectsTrigger> source,
-            List<InteriorEffectsTrigger> walled)
+            List<WalledBoundary> walled)
         {
             foreach (var trigger in source)
                 if (Live(trigger) && listening.Contains(trigger)) return 0;
             float obstruction = 0;
-            foreach (var trigger in walled)
-                if (Live(trigger) && source.Contains(trigger) != listening.Contains(trigger))
-                    obstruction = Math.Max(obstruction, BoundaryObstruction(trigger));
+            foreach (var entry in walled)
+                if (Live(entry.Trigger) && source.Contains(entry.Trigger) != listening.Contains(entry.Trigger))
+                {
+                    float boundary = BoundaryObstruction(entry.Trigger);
+                    float level = entry.Factor < 1f ? Math.Min(entry.Factor, boundary) : boundary;
+                    obstruction = Math.Max(obstruction, level);
+                }
             return obstruction;
         }
 
-        // Casts one ray per cabin volume that holds only one of the two. A shared volume is clear, so it casts none.
+        // Casts rays per cabin volume that holds only one of the two. A shared volume is clear, so it casts none.
         private void ConfirmWalls(Placement placement, Vector3 source, Placement listening, Vector3 listener)
         {
             placement.Walled.Clear();
             foreach (var trigger in placement.Inside)
                 if (Live(trigger) && listening.Inside.Contains(trigger)) return;
             foreach (var trigger in placement.Inside)
-                if (Walled(trigger, source, listener)) placement.Walled.Add(trigger);
+            {
+                float factor = BoundaryFactor(trigger, source, listener);
+                if (factor > 0f) placement.Walled.Add(new WalledBoundary { Trigger = trigger, Factor = factor });
+            }
             foreach (var trigger in listening.Inside)
-                if (!placement.Inside.Contains(trigger) && Walled(trigger, source, listener)) placement.Walled.Add(trigger);
+            {
+                if (placement.Inside.Contains(trigger)) continue;
+                float factor = BoundaryFactor(trigger, source, listener);
+                if (factor > 0f) placement.Walled.Add(new WalledBoundary { Trigger = trigger, Factor = factor });
+            }
         }
 
-        private bool Walled(InteriorEffectsTrigger trigger, Vector3 source, Vector3 listener) =>
-            Live(trigger) && volumeOf.TryGetValue(trigger, out var volume) && HasPhysicalBoundary(volume, source, listener);
+        private float BoundaryFactor(InteriorEffectsTrigger trigger, Vector3 source, Vector3 listener) =>
+            Live(trigger) && volumeOf.TryGetValue(trigger, out var volume) ? HasPhysicalBoundary(volume, source, listener) : 0f;
 
         // Short-circuit diffraction offsets used only when the direct center ray is blocked,
-        // so grazing a table edge, railing, hatch coaming, or doorframe stays clear.
+        // so grazing a table edge, railing, hatch coaming, or doorframe stays clear, and
+        // 2-segment corner/doorway probes soften sound wrapping around open corners.
         private const float ClearanceLift = .3f;
         private const float ClearanceSide = .35f;
+        private const float DiffractionLift = .95f;
+        private const float DiffractionNear = .85f;
+        private const float DiffractionFar = 1.7f;
+        private const float MinDetourFactor = .12f;
+        private const float MaxDetourFactor = .55f;
+        private const float DetourSlope = .20f;
+        private const float EarlyDiffractionFactor = .18f;
 
-        private bool HasPhysicalBoundary(Volume volume, Vector3 source, Vector3 listener)
+        private float HasPhysicalBoundary(Volume volume, Vector3 source, Vector3 listener)
         {
+            Transform model = null;
             Transform walk = null;
             if (volume.BoatOwned)
             {
-                Transform model = volume.Model;
+                model = volume.Model;
                 walk = volume.Walk;
                 // Native cabin membership is the conservative fallback when a vessel's
                 // real collision space cannot be identified unambiguously.
-                if (!volume.Boat || !model || !walk || !UnitScale(model) || !UnitScale(walk)) return true;
+                if (!volume.Boat || !model || !walk || !UnitScale(model) || !UnitScale(walk)) return 1f;
                 source = walk.TransformPoint(model.InverseTransformPoint(source));
                 listener = walk.TransformPoint(model.InverseTransformPoint(listener));
             }
-            if (!Finite(source) || !Finite(listener)) return true;
+            if (!Finite(source) || !Finite(listener)) return 1f;
             Vector3 delta = listener - source;
-            if (delta.sqrMagnitude <= .0001f) return false;
-            if (!RayBlocked(walk, source, listener)) return false;
-            if (!RayBlocked(walk, source + new Vector3(0f, ClearanceLift, 0f), listener)) return false;
-            Vector3 side = new Vector3(-delta.z, 0f, delta.x);
-            side = side.sqrMagnitude > .0001f ? side.normalized * ClearanceSide : new Vector3(ClearanceSide, 0f, 0f);
-            if (!RayBlocked(walk, source, listener + side)) return false;
-            if (!RayBlocked(walk, source, listener - side)) return false;
-            return true;
+            float directDist = delta.magnitude;
+            if (directDist <= .01f) return 0f;
+            if (!RayBlocked(walk, source, listener)) return 0f;
+            if (!RayBlocked(walk, source + new Vector3(0f, ClearanceLift, 0f), listener)) return 0f;
+            Vector3 sideDir = new Vector3(-delta.z, 0f, delta.x);
+            sideDir = sideDir.sqrMagnitude > .0001f ? sideDir.normalized : new Vector3(1f, 0f, 0f);
+            if (!RayBlocked(walk, source, listener + sideDir * ClearanceSide)) return 0f;
+            if (!RayBlocked(walk, source, listener - sideDir * ClearanceSide)) return 0f;
+
+            float bestFactor = 1f;
+            void TryDetour(Vector3 probe)
+            {
+                if (!Finite(probe)) return;
+                if (RayBlocked(walk, listener, probe) || RayBlocked(walk, probe, source)) return;
+                float detour = Vector3.Distance(source, probe) + Vector3.Distance(probe, listener) - directDist;
+                float factor = Mathf.Clamp(MinDetourFactor + detour * DetourSlope, MinDetourFactor, MaxDetourFactor);
+                if (factor < bestFactor) bestFactor = factor;
+            }
+            Vector3 MapProbe(Vector3 worldPos) => walk ? walk.TransformPoint(model.InverseTransformPoint(worldPos)) : worldPos;
+
+            var trigger = volume.Trigger;
+            if (trigger.doors != null)
+                foreach (var door in trigger.doors)
+                {
+                    if (!door || !door.IsOpen()) continue;
+                    TryDetour(MapProbe(door.transform.position));
+                    if (bestFactor <= EarlyDiffractionFactor) return bestFactor;
+                }
+            if (trigger.houseDoor && trigger.houseDoor.IsOpen())
+            {
+                TryDetour(MapProbe(trigger.houseDoor.transform.position));
+                if (bestFactor <= EarlyDiffractionFactor) return bestFactor;
+            }
+            if (trigger.houseDoors != null)
+                foreach (var door in trigger.houseDoors)
+                {
+                    if (!door || !door.IsOpen()) continue;
+                    TryDetour(MapProbe(door.transform.position));
+                    if (bestFactor <= EarlyDiffractionFactor) return bestFactor;
+                }
+
+            TryDetour(listener + sideDir * DiffractionNear);
+            if (bestFactor <= EarlyDiffractionFactor) return bestFactor;
+            TryDetour(listener - sideDir * DiffractionNear);
+            if (bestFactor <= EarlyDiffractionFactor) return bestFactor;
+            TryDetour(listener + sideDir * DiffractionFar);
+            if (bestFactor <= EarlyDiffractionFactor) return bestFactor;
+            TryDetour(listener - sideDir * DiffractionFar);
+            if (bestFactor <= EarlyDiffractionFactor) return bestFactor;
+            TryDetour(listener + new Vector3(0f, DiffractionLift, 0f));
+            return bestFactor;
         }
 
         private bool RayBlocked(Transform walk, Vector3 source, Vector3 listener)
@@ -298,7 +379,9 @@ namespace SailwindRadio.Acoustics
         private void Place(Placement placement, Vector3 position, float now, float spread)
         {
             placement.Inside.Clear();
+            placement.LastPosition = position;
             placement.RefreshAt = now + PlacementSeconds + spread;
+            placement.WallsAt = now + MoveCheckSeconds;
             if (!Finite(position)) return;
             foreach (var volume in volumes)
             {

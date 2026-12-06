@@ -95,8 +95,8 @@ namespace UnityEngine.SceneManagement
         public static int Subscribers => (sceneLoaded?.GetInvocationList().Length ?? 0)+(sceneUnloaded?.GetInvocationList().Length ?? 0);
     }
 }
-public class GPButtonTrapdoor : UnityEngine.Object { public bool Open; public bool IsOpen() => Open; }
-public class GPButtonHouseDoor : UnityEngine.Object { public bool Open; public bool IsOpen() => Open; }
+public class GPButtonTrapdoor : UnityEngine.Component { public bool Open; public bool IsOpen() => Open; }
+public class GPButtonHouseDoor : UnityEngine.Component { public bool Open; public bool IsOpen() => Open; }
 public class InteriorEffectsTrigger : UnityEngine.Behaviour
 {
     public bool semiIndoor;

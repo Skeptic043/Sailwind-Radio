@@ -81,6 +81,22 @@ internal static class Program
                     float trigger=FarthestAlong(control.Centre,control.Face,control.Min,control.Max),box=FarthestAlong(control.Centre,control.Face,model.contact.min,model.contact.max);
                     Check(trigger>box,"regional control "+control.Name+" on kind "+model.kind+" reaches past the contact box by "+(trigger-box)*1000+" mm");
                 }
+                var extraPointers=DeviceModel.ExtraPointerBoxes(model.kind);
+                foreach(var extra in extraPointers)
+                {
+                    Check(extra.Min.x<extra.Max.x&&extra.Min.y<extra.Max.y&&extra.Min.z<extra.Max.z,"extra pointer box on kind "+model.kind+" is non-empty");
+                    Check(extra.Min.x>=model.bounds.min[0]-.0001f&&extra.Max.x<=model.bounds.max[0]+.0001f&&
+                        extra.Min.y>=model.bounds.min[1]-.0001f&&extra.Max.y<=model.bounds.max[1]+.0001f&&
+                        extra.Min.z>=model.bounds.min[2]-.0001f&&extra.Max.z<=model.bounds.max[2]+.0001f,
+                        "extra pointer box on kind "+model.kind+" lies within model bounds");
+                    float[] eMin={extra.Min.x,extra.Min.y,extra.Min.z},eMax={extra.Max.x,extra.Max.y,extra.Max.z};
+                    foreach(var control in ControlTriggers(model))
+                    {
+                        float trigger=FarthestAlong(control.Centre,control.Face,control.Min,control.Max),box=FarthestAlong(control.Centre,control.Face,eMin,eMax);
+                        Check(trigger>box,"regional control "+control.Name+" on kind "+model.kind+" reaches past extra pointer box by "+(trigger-box)*1000+" mm");
+                    }
+                }
+                if(model.kind==8)Check(extraPointers.Count>0&&extraPointers.Max(b=>b.Max.y)>=.32f,"Aestrin radio upper half has pointer coverage");
                 var icon=model.parts.Single(p=>p.name=="icon_power");
                 Check(Enumerable.Range(0,icon.normals.Length/3).All(i=>icon.normals[i*3]==icon.normals[0]&&icon.normals[i*3+1]==icon.normals[1]&&icon.normals[i*3+2]==icon.normals[2]),
                     "regional power glyph is flat, so its normal places its light in front of its face");

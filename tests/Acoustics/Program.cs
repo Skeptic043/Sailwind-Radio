@@ -197,10 +197,47 @@ internal static class Program
             queries=Physics.Queries;
             Equal(service.ObstructionAt(radio,new(100),false,true),1,"switching to the head checks its walls at once");
             int afterSwitch=Physics.Queries;
-            Check(afterSwitch==queries+4,"a walled switch casts the center ray plus three clearance probes");
+            Check(afterSwitch==queries+9,"a walled switch casts the direct ray, three clearance probes, and five corner probes");
             service.ObstructionAt(radio,new(100),false,true);
             Check(Physics.Queries==afterSwitch,"staying on the head casts no more until the next check");
             BoatCamera.on=false; Refs.ovrCameraRig=null; listener.transform.position=new(105); service.Tick();
+
+            // Corner wrap: direct + tight clearance rays hit a wall, while a wider side probe wraps cleanly around it.
+            Physics.HitSelector=(origin,dir)=>
+            {
+                var p=origin+dir*2f;
+                bool directBand=Math.Abs(origin.z)<.5f&&Math.Abs(p.z)<.5f;
+                return directBand ? new[]{new RaycastHit{collider=wall}} : Array.Empty<RaycastHit>();
+            };
+            Later(service);
+            float cornerWrap=service.ObstructionAt(radio,new(100),false);
+            Check(cornerWrap>0&&cornerWrap<=.55f,"wrapping around a corner softens muffling instead of snapping to full closed wall: "+cornerWrap);
+
+            // Movement-triggered recheck: after MoveCheckSeconds (0.25s), moving >0.25m refreshes without waiting 1s.
+            Physics.HitSelector=null;
+            Physics.Hits=Array.Empty<RaycastHit>();
+            Time.realtimeSinceStartup+=.3f;
+            listener.transform.position=new(105.4f);
+            service.Tick();
+            Equal(service.ObstructionAt(radio,new(100),false),0,"moving past threshold refreshes wall check after 0.25s");
+            int steadyQueries=Physics.Queries;
+            service.ObstructionAt(radio,new(100),false);
+            Check(Physics.Queries==steadyQueries,"stationary output casts zero extra rays");
+
+            // Open door transform 2-segment detour: blocked direct/clearance rays, clear via open door transform.
+            var openDoor=new GPButtonTrapdoor{Open=true};
+            openDoor.transform.position=new(102.5f,0,2f);
+            cabin.doors=new[]{openDoor};
+            Physics.HitSelector=(origin,dir)=>
+            {
+                bool viaDoor=Math.Abs(origin.z-2f)<.1f||Math.Abs((origin+dir*2f).z-2f)<.5f;
+                return viaDoor ? Array.Empty<RaycastHit>() : new[]{new RaycastHit{collider=wall}};
+            };
+            Later(service);
+            float doorWrap=service.ObstructionAt(radio,new(100),false);
+            Check(doorWrap>0&&doorWrap<=.35f,"open door 2-segment detour scales smoothly below open-door cap: "+doorWrap);
+            cabin.doors=null;
+            Physics.HitSelector=null;
         }
         Physics.Hits=new[] {new RaycastHit {collider=new BoxCollider {isTrigger=false}}};
     }

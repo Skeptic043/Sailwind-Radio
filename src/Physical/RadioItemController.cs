@@ -59,6 +59,7 @@ namespace SailwindRadio.Physical
         private Collider menuControl;
         private bool shopStock, inventorySlot;
         private readonly List<BoxCollider> bodyBoxes = new List<BoxCollider>();
+        private readonly List<BoxCollider> pointerBoxes = new List<BoxCollider>();
 
         public DeviceVessel Vessel => DeviceVessels.Resolve(item, UsesPlayerPosition);
         // The display voices follow the music: heard flat from the player's head while the boat camera is on.
@@ -216,6 +217,13 @@ namespace SailwindRadio.Physical
             foreach (var bodyBox in bodyBoxes)
                 if (bodyBox)
                     bodyBox.enabled = !inventorySlot;
+            foreach (var pointerBox in pointerBoxes)
+                if (pointerBox)
+                    pointerBox.enabled = !inventorySlot;
+            foreach (var top in stack)
+                foreach (var stackPointerBox in top.stackPointerBoxes)
+                    if (stackPointerBox)
+                        stackPointerBox.enabled = !inventorySlot;
             foreach (var pair in parts)
             {
                 if (!pair.Key.StartsWith("control_", StringComparison.Ordinal))
@@ -314,6 +322,13 @@ namespace SailwindRadio.Physical
                         glow.Light.gameObject.layer = renderedLayer;
                         glow.Light.cullingMask = 1 << renderedLayer;
                     }
+                foreach (var pointerBox in pointerBoxes)
+                    if (pointerBox)
+                        pointerBox.gameObject.layer = renderedLayer;
+                foreach (var top in stack)
+                    foreach (var stackPointerBox in top.stackPointerBoxes)
+                        if (stackPointerBox)
+                            stackPointerBox.gameObject.layer = renderedLayer;
                 display?.SetLayer(renderedLayer);
             }
             foreach (var glow in glows)
@@ -404,6 +419,8 @@ namespace SailwindRadio.Physical
             // model where items must rest on real tops. Walnut kinds have none.
             foreach (var box in DeviceModel.CollisionBoxes(State.Kind))
                 AddBodyBox(box.Min, box.Max);
+            foreach (var box in DeviceModel.ExtraPointerBoxes(State.Kind))
+                AddPointerBox(box.Min, box.Max);
             AddControls();
         }
 
@@ -469,6 +486,16 @@ namespace SailwindRadio.Physical
             box.size = max - min;
             box.isTrigger = true;
             bodyBoxes.Add(box);
+        }
+        private void AddPointerBox(Vector3 min, Vector3 max)
+        {
+            var pointer = new GameObject("Radio pointer subcollider") { tag = "ItemSubcollider", layer = renderedLayer >= 0 ? renderedLayer : gameObject.layer };
+            pointer.transform.SetParent(transform, false);
+            var box = pointer.AddComponent<BoxCollider>();
+            box.center = (min + max) * .5f;
+            box.size = max - min;
+            box.isTrigger = true;
+            pointerBoxes.Add(box);
         }
         private void AddButton(string name, RadioAction action)
         {

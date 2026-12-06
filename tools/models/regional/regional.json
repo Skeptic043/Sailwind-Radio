@@ -1,6 +1,6 @@
 {
   "devices": [
-    {"source": "AA-radio", "kind": 4, "scale": 1.6, "display_cells": 20},
+    {"source": "AA-radio", "kind": 4, "scale": 1.6, "display_cells": 18},
     {"source": "AA-small", "kind": 5, "scale": 0.85},
     {"source": "AA-large", "kind": 6, "scale": 1.5, "depth": 1.3,
      "solids": [[-32.8, 0.0, 3.5, -27.2, 2.5, 9.5],

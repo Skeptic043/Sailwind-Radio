@@ -15,7 +15,7 @@ namespace SailwindRadio.Models
         internal const float SurfaceLift = .0005f, TextLift = .001f;
         private const int FontSize = 80;
         private const float MechanismLoopDecibels = -26f;
-        private static readonly Dictionary<Font, GlyphSet> Fonts = new Dictionary<Font, GlyphSet>();
+        private static readonly Dictionary<(Font, FontStyle), GlyphSet> Fonts = new Dictionary<(Font, FontStyle), GlyphSet>();
         private static bool glyphsReported;
 
         // The charset's glyphs at FontSize, refreshed whenever the font atlas is rebuilt.
@@ -25,15 +25,15 @@ namespace SailwindRadio.Models
             internal float CapPixels, CapCentre, WidestBox, NarrowestAdvance;
             internal bool Valid;
 
-            internal void Refresh(Font font)
+            internal void Refresh(Font font, FontStyle style)
             {
-                font.RequestCharactersInTexture(TrackDisplayText.Charset, FontSize);
+                font.RequestCharactersInTexture(TrackDisplayText.Charset, FontSize, style);
                 WidestBox = 0;
                 NarrowestAdvance = float.MaxValue;
                 for (int i = 0; i < Glyphs.Length; i++)
                 {
                     char c = TrackDisplayText.Charset[i];
-                    bool present = font.GetCharacterInfo(c, out var info, FontSize);
+                    bool present = font.GetCharacterInfo(c, out var info, FontSize, style);
                     Glyphs[i] = new Glyph
                     {
                         Present = present && c != ' ', MinX = info.minX, MaxX = info.maxX, MinY = info.minY, MaxY = info.maxY, Advance = info.advance,
@@ -52,6 +52,8 @@ namespace SailwindRadio.Models
                     }
                 }
                 Valid = CapPixels > 0 && WidestBox > 0 && NarrowestAdvance < float.MaxValue;
+                if (!Valid && style != FontStyle.Normal)
+                    Refresh(font, FontStyle.Normal);
             }
         }
 
@@ -62,6 +64,7 @@ namespace SailwindRadio.Models
         private readonly List<GameObject> objects = new List<GameObject>();
         private readonly RegionalRows rows;
         private readonly Font font;
+        private readonly FontStyle style;
         private readonly Func<bool> audible;
         private readonly DisplayMechanism mechanism;
         private readonly int renderers;
@@ -73,18 +76,19 @@ namespace SailwindRadio.Models
             Device = parent;
             this.font = font;
             this.audible = audible;
-            if (!Fonts.TryGetValue(font, out Glyphs))
+            mechanism = anchors[0].Mechanism;
+            style = mechanism == DisplayMechanism.Drum ? FontStyle.Bold : FontStyle.Normal;
+            if (!Fonts.TryGetValue((font, style), out Glyphs))
             {
                 Glyphs = new GlyphSet();
-                Glyphs.Refresh(font);
-                Fonts[font] = Glyphs;
+                Glyphs.Refresh(font, style);
+                Fonts[(font, style)] = Glyphs;
             }
             if (!Glyphs.Valid && !glyphsReported)
             {
                 glyphsReported = true;
                 report?.Invoke("Regional display font " + font.name + " has no usable glyphs. Display rows stay blank.");
             }
-            mechanism = anchors[0].Mechanism;
             rows = mechanism == DisplayMechanism.SplitFlap ? new SplitFlapRows(this) : mechanism == DisplayMechanism.Drum ? new DrumRows(this) :
                 (RegionalRows)new ScrollRows(this, carriage);
             var centre = Vector3.zero;
@@ -206,7 +210,7 @@ namespace SailwindRadio.Models
         private void RefreshAtlas()
         {
             atlasChanged = false;
-            Glyphs.Refresh(font);
+            Glyphs.Refresh(font, style);
             rows.Redraw(font);
         }
 

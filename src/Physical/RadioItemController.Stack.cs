@@ -18,10 +18,13 @@ namespace SailwindRadio.Physical
         private readonly List<RadioItemController> stack = new List<RadioItemController>();
         // On a stacked device, its collision boxes as tagged children of the base, copied into the base's body.
         private readonly List<GameObject> stackBoxes = new List<GameObject>();
+        // On a stacked device, its pointer-only subcolliders on the base's layer so GoPointer reaches each cabinet directly.
+        private readonly List<BoxCollider> stackPointerBoxes = new List<BoxCollider>();
         // A stacked speaker's output key, apart from every native ID and the stacked Radio's arbiter key.
         private static int nextStackedSpeakerId = int.MinValue;
         private int stackedSpeakerId;
         private static int nextStackBoxId;
+        private static int nextStackPointerBoxId;
         private bool physicsFitted;
         private const float MaxDepenetration = 1f;
         internal IReadOnlyList<RadioItemController> Stack => stack;
@@ -109,9 +112,32 @@ namespace SailwindRadio.Physical
                 throw;
             }
             stack.Add(controller);
+            Vector3 offset = top.transform.localPosition;
             foreach (var box in CollisionBoxes(state.Kind))
-                controller.stackBoxes.Add(AddStackBox(controller, box.Min + top.transform.localPosition, box.Max + top.transform.localPosition));
+                controller.stackBoxes.Add(AddStackBox(controller, box.Min + offset, box.Max + offset));
+            Contact(state.Kind, out var contactMinCenter, out var contactExtent);
+            Vector3 half = contactExtent * .5f;
+            controller.stackPointerBoxes.Add(AddStackPointerBox(contactMinCenter - half + offset, contactMinCenter + half + offset));
+            foreach (var box in DeviceModel.ExtraPointerBoxes(state.Kind))
+                controller.stackPointerBoxes.Add(AddStackPointerBox(box.Min + offset, box.Max + offset));
             owner?.AddStackTop(controller);
+        }
+
+        // Pointer-only subcollider for a stacked device, kept off ItemRigidbody physics (which uses stackBoxes).
+        private BoxCollider AddStackPointerBox(Vector3 min, Vector3 max)
+        {
+            var pointer = new GameObject("Radio stack pointer " + nextStackPointerBoxId++)
+            {
+                tag = "ItemSubcollider",
+                layer = renderedLayer >= 0 ? renderedLayer : gameObject.layer
+            };
+            pointer.transform.SetParent(transform, false);
+            var box = pointer.AddComponent<BoxCollider>();
+            box.center = (min + max) * .5f;
+            box.size = max - min;
+            box.isTrigger = true;
+            box.enabled = !inventorySlot;
+            return box;
         }
 
         // Like the base's own body boxes: a tagged trigger child that native physics copies as a solid box.
@@ -136,6 +162,13 @@ namespace SailwindRadio.Physical
             {
                 NativeSubcolliders.Remove(item.itemRigidbodyC, box.transform);
                 Destroy(box);
+            }
+            foreach (var box in top.stackPointerBoxes)
+            {
+                if (!box)
+                    continue;
+                NativeSubcolliders.Remove(item.itemRigidbodyC, box.transform);
+                Destroy(box.gameObject);
             }
             // Destroy completes at the end of the frame. Hide the top and drop its output now.
             top.gameObject.SetActive(false);
@@ -175,25 +208,16 @@ namespace SailwindRadio.Physical
             return core;
         }
 
-        // The pointer box covers the stack without covering any device's controls, see DeviceModel.StackPointerBox.
+        // The root pointer box covers the base cabinet without covering its controls; stacked devices bring their own
+        // pointer subcolliders so each cabinet keeps its full front depth.
         // Native physics copies a separate box, which must stay inside the base so nothing rests on empty space. The
         // stacked devices' own boxes hold them up. Native ItemRigidbody adds that box some frames after a spawn or
         // load, copying the pointer box, so Tick fits it once it exists.
         private void ApplyBoxes()
         {
-            var kinds = new List<int> { State.Kind };
-            var contacts = new List<(Vector3 Min, Vector3 Max)> { (contactCenter - contactSize * .5f, contactCenter + contactSize * .5f) };
-            foreach (var top in stack)
-            {
-                Contact(top.State.Kind, out var center, out var size);
-                Vector3 offset = top.transform.localPosition;
-                kinds.Add(top.State.Kind);
-                contacts.Add((center - size * .5f + offset, center + size * .5f + offset));
-            }
-            var (min, max) = DeviceModel.StackPointerBox(kinds, contacts);
             var box = GetComponent<BoxCollider>();
-            box.center = (min + max) * .5f;
-            box.size = max - min;
+            box.center = contactCenter;
+            box.size = contactSize;
             var physicsBox = item.itemRigidbodyC ? item.itemRigidbodyC.GetComponent<BoxCollider>() : null;
             if (!physicsBox)
                 return;

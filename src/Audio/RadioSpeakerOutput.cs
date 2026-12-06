@@ -148,7 +148,8 @@ namespace SailwindRadio.Audio
             if (lowPass != null)
             {
                 float closedCutoff = Math.Min(1500f, Profile.LowPass);
-                float cutoff = Profile.LowPass + (closedCutoff - Profile.LowPass) * effectiveObstruction;
+                float cutoff = effectiveObstruction <= 0f ? Profile.LowPass : effectiveObstruction >= 1f ? closedCutoff :
+                    Profile.LowPass * (float)Math.Pow(closedCutoff / Profile.LowPass, effectiveObstruction);
                 if (!applied || Math.Abs(cutoff - lastLowPass) > .005f)
                 {
                     lowPass.cutoffFrequency = cutoff;

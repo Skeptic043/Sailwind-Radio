@@ -355,6 +355,20 @@ namespace SailwindRadio.Models
             return boxes;
         }
 
+        // Additional pointer-only boxes for cabinets whose single contact box cannot cover the whole body
+        // without blocking sloped or stepped controls (for example the Aestrin radio's upper half).
+        internal static List<(Vector3 Min, Vector3 Max)> ExtraPointerBoxes(int kind)
+        {
+            var boxes = new List<(Vector3, Vector3)>();
+            if (kind == 8)
+            {
+                boxes.Add((new Vector3(-.308f, .1367f, -.088f), new Vector3(.308f, .231f, .1793f)));
+                boxes.Add((new Vector3(-.308f, .231f, .029f), new Vector3(.308f, .322f, .1793f)));
+                boxes.Add((new Vector3(-.190f, .231f, -.020f), new Vector3(.190f, .322f, .029f)));
+            }
+            return boxes;
+        }
+
         // A stack's pointer box from each cabinet's kind and contact box at its height in the stack, base first. It
         // spans the whole stack, but its front stops at the shallowest front, behind every front control. A side
         // stops at a cabinet's contact box only where that box was authored short of the model to keep side controls

@@ -21,7 +21,7 @@ namespace SailwindRadio
     public sealed class Plugin : BaseUnityPlugin, RadioSync.IHostBridge
     {
         public const string Id = "local.sailwind.radio";
-        public const string Version = "1.7.0";
+        public const string Version = "1.7.3";
         private static Plugin instance;
         private Harmony harmony;
         private RadioWorldService world;
