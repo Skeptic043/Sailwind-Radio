@@ -100,15 +100,18 @@ Each regional set has the same four device roles and audio behavior. The regiona
 
 Sailwind Radio has no known incompatibilities.
 
+> [!WARNING]
+> In order to remove Sailwind Radio from an existing save, install [Save Cleaner](https://github.com/NANDbrew/SaveCleaner) or [Keevi Fixes](https://github.com/KeeviDev/SailwindKeeviFixes) and load your game once Sailwind Radio has been uninstalled.
+
+## Multiplayer Sync API
+
+Multiplayer and co-op mods can integrate with Sailwind Radio through the public, reflection-friendly `SailwindRadio.RadioSync` class (`ApiVersion = 1`) instead of reflecting into Radio's internal classes. It covers device state, guest control and stacking hooks, a host stereo PCM tap across all audio sources, and a guest audio sink and track display setter. See [RadioSync.cs](https://github.com/Skeptic043/Sailwind-Radio/blob/main/src/Sync/RadioSync.cs) for the full contract.
+
 ## Licenses and credits
 
 Sailwind Radio includes [NLayer 1.16.0](https://www.nuget.org/packages/NLayer/1.16.0) by Mark Heath, Andrew Ward and contributors under the MIT License. Complete notices are included in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the release download.
 
 The source code, documentation, original audio, shaders and walnut device models are available under the MIT License. The twelve Al'Ankh, Aestrin and Emerald device models are licensed under [CC BY-NC 4.0](ASSET_LICENSES.md), which permits sharing and adaptation with attribution for noncommercial use. Commercial use requires separate permission from skeptic043.
-
-## Multiplayer Sync API
-
-Multiplayer and co-op mods can integrate with Sailwind Radio through the public, reflection-friendly `SailwindRadio.RadioSync` class (`ApiVersion = 1`) instead of reflecting into Radio's internal classes. It covers device state, guest control and stacking hooks, a host stereo PCM tap across all audio sources, and a guest audio sink and track display setter. See [RadioSync.cs](https://github.com/Skeptic043/Sailwind-Radio/blob/main/src/Sync/RadioSync.cs) for the full contract.
 
 ## AI Use
 
